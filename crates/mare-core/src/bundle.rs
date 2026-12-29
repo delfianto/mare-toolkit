@@ -9,8 +9,9 @@
 //! - `dialogue.yaml` — `dialogue_examples` array (optional; written when non-empty)
 //! - `prompt.yaml`   — `prompt` object (optional; written when present)
 //! - `lore.yaml`     — `lore` object (optional; written when present)
-//! - `images/`       — visual assets (e.g. `avatar.avif`) referenced in `card.yaml` `assets[]`
-//! - `README.md`     — human-readable attribution (ignored during canonical assembly)
+//! - `avatar.avif` — main portrait image loose in the card directory
+//! - `01.avif`, `02.avif`, ... — additional numbered images in the set (optional)
+//! - `README.md` — human-readable attribution (ignored during canonical assembly)
 
 use std::fs;
 use std::path::Path;

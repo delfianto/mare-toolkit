@@ -86,7 +86,7 @@ enum Command {
     /// Embed canonical zstd-compressed MARE JSON into an existing .avif container.
     Pack {
         card: PathBuf,
-        /// Input AVIF image carrying the avatar pixels (defaults to <card>/images/avatar.avif for card folders).
+        /// Input AVIF image carrying the avatar pixels (defaults to <card>/avatar.avif for card folders).
         #[arg(long)]
         image: Option<PathBuf>,
         #[arg(short, long)]
@@ -374,10 +374,10 @@ fn cmd_pack(
 ) -> Result<ExitCode> {
     let resolved_image = match image_path {
         Some(p) => p.to_path_buf(),
-        None if is_card_dir(card_path) && card_path.join("images/avatar.avif").is_file() => {
-            card_path.join("images/avatar.avif")
+        None if is_card_dir(card_path) && card_path.join("avatar.avif").is_file() => {
+            card_path.join("avatar.avif")
         }
-        None => bail!("--image <avatar.avif> is required unless <card>/images/avatar.avif exists"),
+        None => bail!("--image <avatar.avif> is required unless <card>/avatar.avif exists"),
     };
     let (value, _) = load_card_value(card_path)?;
     let mut card: MareCard = serde_json::from_value(value)?;
@@ -482,9 +482,10 @@ fn cmd_convert(
                 eprintln!("warning: {w}");
             }
             let write_dir = as_dir || output.is_dir() || output.extension().is_none();
+            let mut renamed_assets: Vec<(String, String)> = Vec::new();
             if extract_assets && !assets.is_empty() {
                 let asset_dir = if write_dir {
-                    output.join("images")
+                    output.to_path_buf()
                 } else {
                     output
                         .parent()
@@ -492,8 +493,22 @@ fn cmd_convert(
                         .to_path_buf()
                 };
                 fs::create_dir_all(&asset_dir)?;
-                for a in &assets {
-                    fs::write(asset_dir.join(&a.file_name), &a.bytes)?;
+                let mut extra_idx = 1usize;
+                for (idx, a) in assets.iter().enumerate() {
+                    let ext = a.file_name.rsplit('.').next().unwrap_or("bin");
+                    let dest_name = if write_dir {
+                        if idx == 0 {
+                            format!("avatar.{ext}")
+                        } else {
+                            let n = format!("{extra_idx:02}.{ext}");
+                            extra_idx += 1;
+                            n
+                        }
+                    } else {
+                        a.file_name.clone()
+                    };
+                    renamed_assets.push((a.file_name.clone(), dest_name.clone()));
+                    fs::write(asset_dir.join(&dest_name), &a.bytes)?;
                 }
             }
             if is_avif(output) {
@@ -505,14 +520,15 @@ fn cmd_convert(
             } else if write_dir {
                 let mut val = serde_json::to_value(&card)?;
                 if extract_assets
-                    && !assets.is_empty()
+                    && !renamed_assets.is_empty()
                     && let Some(arr) = val.get_mut("assets").and_then(Value::as_array_mut)
                 {
                     for item in arr {
                         if let Some(p) = item.get("path").and_then(Value::as_str)
-                            && !p.starts_with("images/")
+                            && let Some((_, new_name)) =
+                                renamed_assets.iter().find(|(old, _)| old == p)
                         {
-                            item["path"] = Value::String(format!("images/{p}"));
+                            item["path"] = Value::String(new_name.clone());
                         }
                     }
                     let mut updated: MareCard = serde_json::from_value(val)?;

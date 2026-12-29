@@ -37,10 +37,8 @@ jobs:
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.101.0"
-      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      # Use the manylinux container's default GCC linker instead of host clang/lld.
+      - run: rm -f .cargo/config.toml
       - uses: PyO3/maturin-action@v1
         with:
           command: build

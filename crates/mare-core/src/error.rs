@@ -9,6 +9,9 @@ pub enum MareError {
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
+    #[error("YAML error: {0}")]
+    Yaml(String),
+
     #[error("schema error: {0}")]
     Schema(String),
 

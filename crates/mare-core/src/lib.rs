@@ -9,6 +9,7 @@ pub mod model;
 pub mod schema;
 pub mod taxonomy;
 pub mod template;
+pub mod yaml;
 
 pub use error::MareError;
 pub use model::MareCard;

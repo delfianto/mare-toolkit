@@ -16,6 +16,7 @@ use mare_core::integrity::{
 use mare_core::lint::{Severity, lint_value};
 use mare_core::schema::{get_schema, list_schemas};
 use mare_core::template::{RenderContext, render};
+use mare_core::yaml::{parse_yaml_to_value, to_mare_yaml};
 use serde_json::Value;
 
 #[derive(Parser)]
@@ -31,7 +32,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Validate a .mare.json, .json, or .avif card against MARE 1.0 schema and lint rules.
+    /// Validate a .mare.yaml, .mare.json, .json, or .avif card against MARE 1.0 schema and lint rules.
     Lint {
         path: PathBuf,
         /// Treat warnings as a failing exit status.
@@ -41,10 +42,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Canonicalize a JSON card in place (RFC 8785 JCS by default).
+    /// Format a card authoring file (.mare.yaml uses |- block scalars; .json uses JCS or --pretty).
     Fmt {
         path: PathBuf,
-        /// Format with 2-space indentation instead of compact JCS bytes.
+        /// Format JSON with 2-space indentation instead of compact JCS bytes.
         #[arg(long)]
         pretty: bool,
         /// Exit non-zero if the file is not already formatted.
@@ -54,7 +55,7 @@ enum Command {
     /// Compute the JCS SHA-256 integrity hash of a card.
     Hash {
         path: PathBuf,
-        /// Update integrity.hash in place (JSON files only).
+        /// Update integrity.hash in place (YAML/JSON authoring files only).
         #[arg(long)]
         write: bool,
     },
@@ -64,7 +65,7 @@ enum Command {
         #[arg(long)]
         secret_out: Option<PathBuf>,
     },
-    /// Sign a JSON card with an Ed25519 secret key (path or base64url string).
+    /// Sign a YAML or JSON card with an Ed25519 secret key (path or base64url string).
     Sign {
         path: PathBuf,
         #[arg(long)]
@@ -89,13 +90,16 @@ enum Command {
         #[arg(long)]
         allow_errors: bool,
     },
-    /// Extract card JSON and embedded container items from a .avif card.
+    /// Extract card source (card.mare.yaml by default, or --json for card.mare.json) and items from .avif.
     Unpack {
         avif: PathBuf,
         #[arg(short, long)]
         output: PathBuf,
+        /// Write extracted card as JSON instead of YAML.
+        #[arg(long)]
+        json: bool,
     },
-    /// Convert between TavernCard V1/V2/V3 (.png/.json) and MARE (.mare.json/.avif).
+    /// Convert between TavernCard V1/V2/V3 (.png/.json) and MARE (.mare.yaml/.mare.json/.avif).
     Convert {
         input: PathBuf,
         #[arg(short, long)]
@@ -142,6 +146,12 @@ fn is_png(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("png"))
 }
 
+fn is_yaml(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
+}
+
 fn load_card_value(path: &Path) -> Result<(Value, Option<mare_core::container::UnpackedAvif>)> {
     let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     if is_avif(path) {
@@ -149,11 +159,29 @@ fn load_card_value(path: &Path) -> Result<(Value, Option<mare_core::container::U
         let value: Value = serde_json::from_slice(&unpacked.card_json)
             .context("invalid JSON inside AVIF card item")?;
         Ok((value, Some(unpacked)))
+    } else if is_yaml(path) {
+        let text = std::str::from_utf8(&raw)
+            .with_context(|| format!("invalid UTF-8 in {}", path.display()))?;
+        let value = parse_yaml_to_value(text)
+            .with_context(|| format!("invalid YAML in {}", path.display()))?;
+        Ok((value, None))
     } else {
         let value: Value = serde_json::from_slice(&raw)
             .with_context(|| format!("invalid JSON in {}", path.display()))?;
         Ok((value, None))
     }
+}
+
+fn write_card_value(path: &Path, value: &Value) -> Result<()> {
+    let text = if is_yaml(path) {
+        to_mare_yaml(value)
+    } else {
+        let mut s = serde_json::to_string_pretty(value)?;
+        s.push('\n');
+        s
+    };
+    fs::write(path, text)?;
+    Ok(())
 }
 
 fn read_key_arg(key: &str) -> Result<String> {
@@ -204,16 +232,22 @@ fn cmd_lint(path: &Path, strict: bool, as_json: bool) -> Result<ExitCode> {
 
 fn cmd_fmt(path: &Path, pretty: bool, check: bool) -> Result<ExitCode> {
     if is_avif(path) {
-        bail!("fmt operates on JSON authoring files, not packed .avif");
+        bail!("fmt operates on YAML/JSON authoring files, not packed .avif");
     }
     let raw = fs::read(path)?;
-    let value: Value = serde_json::from_slice(&raw)?;
-    let formatted = if pretty {
-        let mut s = serde_json::to_string_pretty(&value)?;
-        s.push('\n');
-        s.into_bytes()
+    let formatted = if is_yaml(path) {
+        let text = std::str::from_utf8(&raw)?;
+        let value = parse_yaml_to_value(text)?;
+        to_mare_yaml(&value).into_bytes()
     } else {
-        canonical_bytes(&value)?
+        let value: Value = serde_json::from_slice(&raw)?;
+        if pretty {
+            let mut s = serde_json::to_string_pretty(&value)?;
+            s.push('\n');
+            s.into_bytes()
+        } else {
+            canonical_bytes(&value)?
+        }
     };
     if check {
         if raw == formatted {
@@ -230,13 +264,11 @@ fn cmd_hash(path: &Path, write: bool) -> Result<ExitCode> {
     let (value, _) = load_card_value(path)?;
     if write {
         if is_avif(path) {
-            bail!("--write is only supported for JSON files; repack .avif with `mare pack`");
+            bail!("--write is only supported for YAML/JSON files; repack .avif with `mare pack`");
         }
         let mut card: MareCard = serde_json::from_value(value)?;
         let hash = stamp_hash(&mut card)?;
-        let mut text = serde_json::to_string_pretty(&card)?;
-        text.push('\n');
-        fs::write(path, text)?;
+        write_card_value(path, &serde_json::to_value(&card)?)?;
         println!("{hash}");
     } else {
         println!("{}", compute_card_hash(&value)?);
@@ -259,15 +291,13 @@ fn cmd_keygen(secret_out: Option<&Path>) -> Result<ExitCode> {
 
 fn cmd_sign(path: &Path, key: &str) -> Result<ExitCode> {
     if is_avif(path) {
-        bail!("sign operates on JSON files; repack .avif with `mare pack`");
+        bail!("sign operates on YAML/JSON files; repack .avif with `mare pack`");
     }
     let secret = read_key_arg(key)?;
     let (value, _) = load_card_value(path)?;
     let mut card: MareCard = serde_json::from_value(value)?;
     let sig = sign_card(&mut card, &secret)?;
-    let mut text = serde_json::to_string_pretty(&card)?;
-    text.push('\n');
-    fs::write(path, text)?;
+    write_card_value(path, &serde_json::to_value(&card)?)?;
     println!("signed with {}", sig.key_id);
     Ok(ExitCode::SUCCESS)
 }
@@ -327,16 +357,18 @@ fn cmd_pack(
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_unpack(avif_path: &Path, output_dir: &Path) -> Result<ExitCode> {
+fn cmd_unpack(avif_path: &Path, output_dir: &Path, as_json: bool) -> Result<ExitCode> {
     let raw = fs::read(avif_path)?;
     let unpacked = unpack_avif(&raw)?;
     fs::create_dir_all(output_dir)?;
 
     let value: Value = serde_json::from_slice(&unpacked.card_json)?;
-    let mut pretty = serde_json::to_string_pretty(&value)?;
-    pretty.push('\n');
-    let card_out = output_dir.join("card.mare.json");
-    fs::write(&card_out, pretty)?;
+    let card_out = output_dir.join(if as_json {
+        "card.mare.json"
+    } else {
+        "card.mare.yaml"
+    });
+    write_card_value(&card_out, &value)?;
 
     let items_dir = output_dir.join("items");
     let mut extracted = 0usize;
@@ -398,9 +430,7 @@ fn cmd_convert(
                     pack_card_into_avif(&avif_bytes, &serde_json::to_value(&imported.card)?)?;
                 fs::write(output, packed)?;
             } else {
-                let mut text = serde_json::to_string_pretty(&imported.card)?;
-                text.push('\n');
-                fs::write(output, text)?;
+                write_card_value(output, &serde_json::to_value(&imported.card)?)?;
             }
             println!("converted {} -> {}", input.display(), output.display());
         }
@@ -468,7 +498,7 @@ fn run() -> Result<ExitCode> {
             output,
             allow_errors,
         } => cmd_pack(&card, &image, &output, allow_errors),
-        Command::Unpack { avif, output } => cmd_unpack(&avif, &output),
+        Command::Unpack { avif, output, json } => cmd_unpack(&avif, &output, json),
         Command::Convert {
             input,
             output,

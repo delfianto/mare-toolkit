@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mare.spec/schema/1.0/lore.schema.json",
+  "$id": "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/lore.schema.json",
   "title": "MARE 1.0 Lorebook",
   "type": "object",
   "additionalProperties": false,

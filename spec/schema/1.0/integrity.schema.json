@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mare.spec/schema/1.0/integrity.schema.json",
+  "$id": "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/integrity.schema.json",
   "title": "MARE 1.0 Integrity",
   "type": "object",
   "additionalProperties": false,

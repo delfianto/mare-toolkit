@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://mare.spec/schema/1.0/character.schema.json",
+  "$id": "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/character.schema.json",
   "title": "MARE Character Card 1.0",
   "type": "object",
   "additionalProperties": false,

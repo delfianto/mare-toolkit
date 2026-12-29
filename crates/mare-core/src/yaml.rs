@@ -96,15 +96,9 @@ fn yaml_to_json(node: &Yaml<'_>) -> Result<Value, MareError> {
 }
 
 /// Emit a JSON value as clean, deterministic YAML 1.2 with literal block scalars
-/// for multiline strings and a `# yaml-language-server` directive when `$schema`
-/// is present.
+/// for multiline strings.
 pub fn to_mare_yaml(value: &Value) -> String {
     let mut out = String::new();
-    if let Some(schema_url) = value.get("$schema").and_then(Value::as_str) {
-        out.push_str("# yaml-language-server: $schema=");
-        out.push_str(schema_url);
-        out.push('\n');
-    }
     write_value(&mut out, value, 0, true);
     if !out.ends_with('\n') {
         out.push('\n');
@@ -337,7 +331,7 @@ mod tests {
     #[test]
     fn round_trips_block_scalars_and_tricky_strings() {
         let input = json!({
-            "$schema": "https://mare.spec/schema/1.0/character.schema.json",
+            "$schema": "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/character.schema.json",
             "spec": "mare",
             "spec_version": "1.0.0",
             "identity": {
@@ -373,7 +367,7 @@ mod tests {
 
         let yaml = to_mare_yaml(&input);
         assert!(yaml.starts_with(
-            "# yaml-language-server: $schema=https://mare.spec/schema/1.0/character.schema.json\n"
+            "$schema: https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/character.schema.json\n"
         ));
         assert!(yaml.contains("description: |-\n"));
         assert!(yaml.contains("notes: |\n"));

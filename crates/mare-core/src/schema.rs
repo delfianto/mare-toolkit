@@ -6,10 +6,11 @@ use serde_json::Value;
 use crate::error::MareError;
 
 /// Canonical base URI for the 1.0 schema set.
-pub const SCHEMA_BASE_URI: &str = "https://mare.spec/schema/1.0/";
+pub const SCHEMA_BASE_URI: &str =
+    "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/";
 
 /// Canonical URI of the root character schema.
-pub const CHARACTER_SCHEMA_URI: &str = "https://mare.spec/schema/1.0/character.schema.json";
+pub const CHARACTER_SCHEMA_URI: &str = "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/character.schema.json";
 
 const SCHEMAS: &[(&str, &str)] = &[
     (

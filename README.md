@@ -13,7 +13,7 @@ Planned bindings once `mare-core` stabilizes: `crates/mare-py` (PyO3 wheel for P
 
 ## CLI commands
 
-Authoring sources default to YAML 1.2 (`*.mare.yaml`) with `|-` literal block scalars and a `# yaml-language-server` schema header, while hashing, signing, and `.avif` container payloads remain canonical RFC 8785 (JCS) JSON. All commands accept `.mare.yaml`, `.mare.json`, and `.avif` transparently.
+Authoring sources default to YAML 1.2 (`*.mare.yaml`) with `|-` literal block scalars, while hashing, signing, and `.avif` container payloads remain canonical RFC 8785 (JCS) JSON. All commands accept `.mare.yaml`, `.mare.json`, and `.avif` transparently.
 
 ```bash
 mare schema [--part character]                       # list or print vendored 1.0 schemas

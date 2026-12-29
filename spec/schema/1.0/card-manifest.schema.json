@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/delfianto/mare-toolkit/main/spec/schema/1.0/card-manifest.schema.json",
+  "title": "MARE Folder Card Manifest 1.0 (card.yaml)",
+  "description": "Schema for the root card.yaml inside a folderized MARE card directory, where profile, cast, scene, dialogue_examples, prompt, and lore live in sibling YAML files.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "spec",
+    "spec_version",
+    "id",
+    "actor_kind",
+    "revision",
+    "created_at",
+    "updated_at",
+    "identity",
+    "provenance"
+  ],
+  "properties": {
+    "$schema": { "type": "string", "format": "uri" },
+    "spec": { "const": "mare" },
+    "spec_version": { "$ref": "common.schema.json#/$defs/semver" },
+    "id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "actor_kind": { "enum": ["character", "persona", "narrator"] },
+    "revision": { "type": "integer", "minimum": 1 },
+    "created_at": { "$ref": "common.schema.json#/$defs/utcTimestamp" },
+    "updated_at": { "$ref": "common.schema.json#/$defs/utcTimestamp" },
+    "identity": { "$ref": "identity.schema.json" },
+    "attributes": { "$ref": "attributes.schema.json" },
+    "appearance": { "$ref": "character.schema.json#/$defs/appearance" },
+    "voice": { "$ref": "character.schema.json#/$defs/voice" },
+    "assets": {
+      "type": "array",
+      "items": { "$ref": "asset.schema.json" }
+    },
+    "taxonomy": { "$ref": "character.schema.json#/$defs/taxonomy" },
+    "content_rating": { "$ref": "character.schema.json#/$defs/contentRating" },
+    "provenance": { "$ref": "provenance.schema.json" },
+    "i18n": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "integrity": { "$ref": "integrity.schema.json" }
+  }
+}

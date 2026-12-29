@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::error::MareError;
+use crate::schema::CHARACTER_SCHEMA_URI;
 use crate::yaml::{parse_yaml_to_value, to_mare_yaml};
 
 /// Entry file inside a folderized MARE card directory.
@@ -52,6 +53,11 @@ pub fn load_card_dir(dir: &Path) -> Result<Value, MareError> {
             )));
         }
     };
+
+    // Inject the canonical root schema URI when omitted in folderized card.yaml
+    // (card.yaml omits $schema so editors validate it via card-manifest.schema.json).
+    root.entry("$schema")
+        .or_insert_with(|| Value::String(CHARACTER_SCHEMA_URI.to_string()));
 
     for (field, file_name) in SPLIT_PARTS {
         let part_path = dir.join(file_name);
@@ -92,7 +98,7 @@ pub fn write_card_dir(dir: &Path, value: &Value) -> Result<Vec<String>, MareErro
     let mut written = Vec::new();
 
     for (k, v) in obj {
-        if SPLIT_PARTS.iter().any(|(field, _)| field == k) {
+        if k == "$schema" || SPLIT_PARTS.iter().any(|(field, _)| field == k) {
             continue;
         }
         core.insert(k.clone(), v.clone());
@@ -218,6 +224,11 @@ mod tests {
         assert!(written.contains(&"lore.yaml".into()));
         assert!(!dir.join("cast.yaml").exists());
         assert!(is_card_dir(&dir));
+        assert!(
+            !fs::read_to_string(dir.join("card.yaml"))
+                .unwrap()
+                .contains("$schema:")
+        );
         assert!(unformatted_files_in_dir(&dir).unwrap().is_empty());
 
         let reloaded = load_card_dir(&dir).unwrap();

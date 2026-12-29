@@ -18,6 +18,10 @@ const SCHEMAS: &[(&str, &str)] = &[
         include_str!("../../../spec/schema/1.0/character.schema.json"),
     ),
     (
+        "card-manifest.schema.json",
+        include_str!("../../../spec/schema/1.0/card-manifest.schema.json"),
+    ),
+    (
         "common.schema.json",
         include_str!("../../../spec/schema/1.0/common.schema.json"),
     ),

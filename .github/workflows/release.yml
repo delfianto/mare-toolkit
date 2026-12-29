@@ -14,14 +14,17 @@ jobs:
     name: Build mare CLI (x86_64-linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.101.0"
       - run: sudo apt-get update && sudo apt-get install -y clang lld
       - run: cargo build --release --locked -p mare-cli
       - run: cp target/release/mare mare-x86_64-unknown-linux-gnu
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mare-cli-linux
           path: mare-x86_64-unknown-linux-gnu
@@ -30,7 +33,10 @@ jobs:
     name: Build mare-core Python wheel (abi3)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.101.0"
@@ -40,7 +46,7 @@ jobs:
           command: build
           args: --release --manifest-path crates/mare-py/Cargo.toml --out dist --compatibility manylinux_2_35
           manylinux: "2_35"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mare-core-wheel
           path: dist/*.whl
@@ -50,10 +56,10 @@ jobs:
     needs: [build-cli, build-wheel]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
           path: release-assets
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: release-assets/*

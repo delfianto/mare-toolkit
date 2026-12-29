@@ -4,11 +4,31 @@ Standalone Rust toolkit for **MARE** (*Modular Actor & Roleplay Entity*), a draf
 
 ## Workspace layout
 
-- `crates/mare-core` — core library (model, validation/linting, AVIF/HEIF item container, canonicalization/hashing, templating, TavernCard conversion).
+- `spec/schema/1.0/` — modular draft 2020-12 JSON Schemas (vendored offline into `mare-core`).
+- `crates/mare-core` — core library (`model`, `schema`, `lint`, `taxonomy`, `integrity`, `container`, `template`, `compat`).
 - `crates/mare-cli` — `mare` command-line executable.
 - `docs/` — working draft design dossier (moved from `the-bannered-mare/notes/`).
 
 Planned bindings once `mare-core` stabilizes: `crates/mare-py` (PyO3 wheel for Python consumers such as The Bannered Mare) and `crates/mare-wasm` (browser/JS consumers).
+
+## CLI commands
+
+```bash
+mare schema [--part character]                       # list or print vendored 1.0 schemas
+mare convert card.png -o card.mare.json              # TavernCard V1/V2/V3 -> MARE 1.0
+mare convert card.mare.json -o card.png --image a.png # MARE -> clean TavernCard V2 PNG
+mare lint card.mare.json [--strict] [--json]         # JSON Schema + semantic lint (also .avif)
+mare fmt card.mare.json [--pretty] [--check]         # RFC 8785 JCS canonicalize (or pretty-print)
+mare hash card.mare.json [--write]                   # compute/stamp integrity.hash
+mare keygen [--secret-out key.b64]                   # generate Ed25519 keypair (base64url)
+mare sign card.mare.json --key key.b64               # stamp hash + Ed25519 signature
+mare verify card.mare.json [--key pub.b64]           # verify hash, signature, and AVIF asset hashes
+mare pack card.mare.json --image a.avif -o out.avif  # embed zstd(JCS(card)) without re-encoding pixels
+mare unpack out.avif -o out_dir/                     # extract card.mare.json + container items
+mare render card.mare.json --text "Hi {char}"        # render mare-tmpl@1 templates
+```
+
+Note: `mare pack` intentionally leaves AV1 pixel encoding decoupled — encode portraits to `.avif` first (e.g., with `avifenc` or `ffmpeg`), and metadata edits/repacks never touch image bytes.
 
 ## Development
 

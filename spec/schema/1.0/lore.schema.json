@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mare.spec/schema/1.0/lore.schema.json",
+  "title": "MARE 1.0 Lorebook",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["entries"],
+  "properties": {
+    "scan_depth_default": { "type": "integer", "minimum": 0 },
+    "token_budget": { "type": "integer", "minimum": 0 },
+    "recursion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "max_depth": { "type": "integer", "minimum": 0 }
+      },
+      "if": {
+        "properties": { "enabled": { "const": true } }
+      },
+      "then": {
+        "required": ["max_depth"],
+        "properties": { "max_depth": { "type": "integer", "minimum": 1 } }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/loreEntry" }
+    }
+  },
+  "$defs": {
+    "matchRules": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "case_sensitive": { "type": "boolean" },
+        "whole_words": { "type": "boolean" },
+        "regex": { "type": "boolean" }
+      }
+    },
+    "activation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "constant": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "probability": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "placement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position"],
+      "properties": {
+        "position": {
+          "enum": ["before_character", "after_character", "at_depth", "before_examples"]
+        },
+        "depth": { "type": "integer", "minimum": 0 },
+        "role": { "enum": ["system", "user", "assistant"] }
+      }
+    },
+    "loreEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "content", "keys"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "content": { "type": "string" },
+        "keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "secondary_keys": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "secondary_logic": {
+          "enum": ["and_any", "and_all", "not_any", "not_all"]
+        },
+        "match": { "$ref": "#/$defs/matchRules" },
+        "activation": { "$ref": "#/$defs/activation" },
+        "placement": { "$ref": "#/$defs/placement" },
+        "priority": { "type": "integer" },
+        "vectorized": { "type": "boolean" },
+        "scan_depth": { "type": ["integer", "null"], "minimum": 0 },
+        "ignore_budget": { "type": "boolean" }
+      }
+    }
+  }
+}

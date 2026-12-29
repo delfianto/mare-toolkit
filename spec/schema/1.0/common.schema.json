@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mare.spec/schema/1.0/common.schema.json",
+  "title": "MARE 1.0 Common Definitions",
+  "$defs": {
+    "semver": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$",
+      "description": "Semantic version string."
+    },
+    "uuid": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+      "description": "UUID (UUIDv7 recommended for new cards)."
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z$",
+      "description": "ISO 8601 UTC timestamp with trailing Z."
+    },
+    "referenceToken": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60,
+      "description": "Short token that {char} or {user} resolves to."
+    },
+    "spdxLicense": {
+      "type": "string",
+      "minLength": 1,
+      "description": "SPDX license identifier or LicenseRef-*.",
+      "examples": ["CC-BY-4.0", "CC-BY-NC-4.0", "LicenseRef-private", "LicenseRef-unknown"]
+    },
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "maxLength": 40,
+      "description": "Lowercase ASCII kebab-case slug."
+    },
+    "slugArray": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/slug" },
+      "uniqueItems": true,
+      "maxItems": 32
+    },
+    "bcp47": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(?:-[A-Za-z0-9]+)*$",
+      "description": "BCP-47 language tag.",
+      "examples": ["en", "ja", "pt-BR"]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "Hex-encoded SHA-256 digest prefixed with sha256:."
+    },
+    "pronouns": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": { "type": "string", "minLength": 1 },
+        "object": { "type": "string", "minLength": 1 },
+        "possessive_det": { "type": "string", "minLength": 1 },
+        "possessive": { "type": "string", "minLength": 1 },
+        "reflexive": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

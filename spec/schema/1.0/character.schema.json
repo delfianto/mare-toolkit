@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mare.spec/schema/1.0/character.schema.json",
+  "title": "MARE Character Card 1.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "spec",
+    "spec_version",
+    "id",
+    "actor_kind",
+    "revision",
+    "created_at",
+    "updated_at",
+    "identity",
+    "profile",
+    "provenance"
+  ],
+  "properties": {
+    "$schema": { "type": "string", "format": "uri" },
+    "spec": { "const": "mare" },
+    "spec_version": { "$ref": "common.schema.json#/$defs/semver" },
+    "id": { "$ref": "common.schema.json#/$defs/uuid" },
+    "actor_kind": { "enum": ["character", "persona", "narrator"] },
+    "revision": { "type": "integer", "minimum": 1 },
+    "created_at": { "$ref": "common.schema.json#/$defs/utcTimestamp" },
+    "updated_at": { "$ref": "common.schema.json#/$defs/utcTimestamp" },
+    "identity": { "$ref": "identity.schema.json" },
+    "attributes": { "$ref": "attributes.schema.json" },
+    "appearance": { "$ref": "#/$defs/appearance" },
+    "profile": { "$ref": "#/$defs/profile" },
+    "voice": { "$ref": "#/$defs/voice" },
+    "scene": { "$ref": "#/$defs/scene" },
+    "dialogue_examples": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dialogueExample" }
+    },
+    "prompt": { "$ref": "#/$defs/prompt" },
+    "lore": { "$ref": "lore.schema.json" },
+    "assets": {
+      "type": "array",
+      "items": { "$ref": "asset.schema.json" }
+    },
+    "taxonomy": { "$ref": "#/$defs/taxonomy" },
+    "content_rating": { "$ref": "#/$defs/contentRating" },
+    "provenance": { "$ref": "provenance.schema.json" },
+    "i18n": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": { "type": "string" }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "integrity": { "$ref": "integrity.schema.json" }
+  },
+  "$defs": {
+    "appearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": { "type": ["string", "null"] },
+        "height_cm": { "type": ["integer", "null"], "minimum": 1 },
+        "build": { "type": ["string", "null"] },
+        "hair": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": { "type": ["string", "null"] },
+            "length": { "type": ["string", "null"] },
+            "style": { "type": ["string", "null"] }
+          }
+        },
+        "eyes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "color": { "type": ["string", "null"] }
+          }
+        },
+        "distinguishing_marks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "wardrobe_default": { "type": ["string", "null"] },
+        "expression_set": { "type": ["string", "null"] }
+      }
+    },
+    "personalityTrait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trait", "detail"],
+      "properties": {
+        "trait": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string" }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["description"],
+      "properties": {
+        "tagline": { "type": ["string", "null"] },
+        "description": { "type": "string" },
+        "personality": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/personalityTrait" }
+        },
+        "personality_text": { "type": ["string", "null"] },
+        "backstory": { "type": ["string", "null"] }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "style": { "type": ["string", "null"] },
+        "quirks": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "verbosity": { "enum": ["terse", "medium", "verbose"] },
+        "accent": { "type": ["string", "null"] },
+        "tts": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sample_asset": { "type": ["string", "null"] },
+            "provider_hints": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      }
+    },
+    "greeting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "content"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "label": { "type": ["string", "null"] },
+        "tags": { "$ref": "common.schema.json#/$defs/slugArray" },
+        "content": { "type": "string" },
+        "requires": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scenario": { "type": ["string", "null"] },
+        "greetings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/greeting" }
+        },
+        "default_greeting": { "type": ["string", "null"] }
+      }
+    },
+    "dialogueTurn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "text"],
+      "properties": {
+        "role": { "enum": ["user", "actor", "system"] },
+        "name": { "type": ["string", "null"] },
+        "text": { "type": "string" }
+      }
+    },
+    "dialogueExample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "turns"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "tags": { "$ref": "common.schema.json#/$defs/slugArray" },
+        "turns": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/dialogueTurn" }
+        }
+      }
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "system": { "type": ["string", "null"] },
+        "post_history": { "type": ["string", "null"] },
+        "template_dialect": { "const": "mare-tmpl@1" },
+        "wrap_user_as": { "type": ["string", "null"] }
+      }
+    },
+    "taxonomy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tags": { "$ref": "common.schema.json#/$defs/slugArray" },
+        "genres": { "$ref": "common.schema.json#/$defs/slugArray" },
+        "themes": { "$ref": "common.schema.json#/$defs/slugArray" },
+        "franchise": {
+          "anyOf": [
+            { "$ref": "common.schema.json#/$defs/slug" },
+            { "type": "null" }
+          ]
+        },
+        "language": { "$ref": "common.schema.json#/$defs/bcp47" },
+        "labels": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "contentRating": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maturity"],
+      "properties": {
+        "maturity": { "enum": ["everyone", "teen", "mature", "explicit"] },
+        "warnings": { "$ref": "common.schema.json#/$defs/slugArray" },
+        "is_fictional": { "type": "boolean" },
+        "min_age_years": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

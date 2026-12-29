@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mare.spec/schema/1.0/provenance.schema.json",
+  "title": "MARE 1.0 Provenance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["creator", "license"],
+  "properties": {
+    "creator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "url": { "type": ["string", "null"] },
+        "contact": { "type": ["string", "null"] }
+      }
+    },
+    "license": { "$ref": "common.schema.json#/$defs/spdxLicense" },
+    "license_url": { "type": ["string", "null"] },
+    "source": { "type": ["string", "null"] },
+    "authoring_tool": { "type": ["string", "null"] },
+    "version": { "type": ["string", "null"] },
+    "based_on": {
+      "anyOf": [
+        { "$ref": "common.schema.json#/$defs/uuid" },
+        { "type": "null" }
+      ]
+    },
+    "notes": { "type": ["string", "null"] }
+  }
+}

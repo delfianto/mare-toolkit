@@ -1,45 +1,495 @@
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-fn print_help() {
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use mare_core::MareCard;
+use mare_core::compat::{
+    export_tavern_json, export_tavern_png, import_tavern_json, import_tavern_png,
+};
+use mare_core::container::{pack_card_into_avif, unpack_avif, verify_asset_hashes};
+use mare_core::integrity::{
+    canonical_bytes, compute_card_hash, generate_keypair, sign_card, stamp_hash, verify_hash,
+    verify_signature,
+};
+use mare_core::lint::{Severity, lint_value};
+use mare_core::schema::{get_schema, list_schemas};
+use mare_core::template::{RenderContext, render};
+use serde_json::Value;
+
+#[derive(Parser)]
+#[command(
+    name = "mare",
+    version = concat!(env!("CARGO_PKG_VERSION"), " (spec mare 1.0.0)"),
+    about = "CLI for linting, converting, signing, and packing MARE character cards"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Validate a .mare.json, .json, or .avif card against MARE 1.0 schema and lint rules.
+    Lint {
+        path: PathBuf,
+        /// Treat warnings as a failing exit status.
+        #[arg(long)]
+        strict: bool,
+        /// Emit diagnostics as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Canonicalize a JSON card in place (RFC 8785 JCS by default).
+    Fmt {
+        path: PathBuf,
+        /// Format with 2-space indentation instead of compact JCS bytes.
+        #[arg(long)]
+        pretty: bool,
+        /// Exit non-zero if the file is not already formatted.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Compute the JCS SHA-256 integrity hash of a card.
+    Hash {
+        path: PathBuf,
+        /// Update integrity.hash in place (JSON files only).
+        #[arg(long)]
+        write: bool,
+    },
+    /// Generate a new Ed25519 signing keypair (base64url).
+    Keygen {
+        /// Write the secret key to a file instead of printing it to stdout.
+        #[arg(long)]
+        secret_out: Option<PathBuf>,
+    },
+    /// Sign a JSON card with an Ed25519 secret key (path or base64url string).
+    Sign {
+        path: PathBuf,
+        #[arg(long)]
+        key: String,
+    },
+    /// Verify a card's integrity hash and optional Ed25519 signature.
+    Verify {
+        path: PathBuf,
+        /// Public key file or base64url string (required for non-inline key_id).
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// Embed canonical zstd-compressed MARE JSON into an existing .avif container.
+    Pack {
+        card: PathBuf,
+        /// Input AVIF image carrying the avatar pixels (not re-encoded).
+        #[arg(long)]
+        image: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Skip refusing cards with lint errors.
+        #[arg(long)]
+        allow_errors: bool,
+    },
+    /// Extract card JSON and embedded container items from a .avif card.
+    Unpack {
+        avif: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Convert between TavernCard V1/V2/V3 (.png/.json) and MARE (.mare.json/.avif).
+    Convert {
+        input: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, value_enum)]
+        to: Option<ConvertTarget>,
+        /// Base PNG image used when exporting a TavernCard .png.
+        #[arg(long)]
+        image: Option<PathBuf>,
+    },
+    /// Render a mare-tmpl@1 template string against a card.
+    Render {
+        card: PathBuf,
+        #[arg(long)]
+        text: String,
+        #[arg(long, default_value = "User")]
+        user: String,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+    },
+    /// Print or list the vendored MARE 1.0 JSON Schemas.
+    Schema {
+        /// Schema name (e.g. character, common, lore). Omit to list all schemas.
+        #[arg(long)]
+        part: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ConvertTarget {
+    Mare,
+    Tavern,
+}
+
+fn is_avif(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("avif"))
+}
+
+fn is_png(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+}
+
+fn load_card_value(path: &Path) -> Result<(Value, Option<mare_core::container::UnpackedAvif>)> {
+    let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    if is_avif(path) {
+        let unpacked = unpack_avif(&raw)?;
+        let value: Value = serde_json::from_slice(&unpacked.card_json)
+            .context("invalid JSON inside AVIF card item")?;
+        Ok((value, Some(unpacked)))
+    } else {
+        let value: Value = serde_json::from_slice(&raw)
+            .with_context(|| format!("invalid JSON in {}", path.display()))?;
+        Ok((value, None))
+    }
+}
+
+fn read_key_arg(key: &str) -> Result<String> {
+    let candidate = Path::new(key);
+    if candidate.exists() {
+        Ok(fs::read_to_string(candidate)
+            .with_context(|| format!("failed to read key file {}", candidate.display()))?
+            .trim()
+            .to_string())
+    } else {
+        Ok(key.trim().to_string())
+    }
+}
+
+fn cmd_lint(path: &Path, strict: bool, as_json: bool) -> Result<ExitCode> {
+    let (value, unpacked) = load_card_value(path)?;
+    let mut report = lint_value(&value);
+    if let Some(u) = &unpacked
+        && let Err(err) = verify_asset_hashes(u, &value)
+    {
+        report.push_error("asset-hash-mismatch", "/assets", err.to_string());
+    }
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        for d in &report.diagnostics {
+            let level = match d.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            };
+            println!("{level} [{}] {}: {}", d.code, d.path, d.message);
+        }
+        println!(
+            "{}: {} error(s), {} warning(s)",
+            path.display(),
+            report.errors().count(),
+            report.warnings().count()
+        );
+    }
+
+    if report.has_errors() || (strict && report.has_warnings()) {
+        Ok(ExitCode::FAILURE)
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn cmd_fmt(path: &Path, pretty: bool, check: bool) -> Result<ExitCode> {
+    if is_avif(path) {
+        bail!("fmt operates on JSON authoring files, not packed .avif");
+    }
+    let raw = fs::read(path)?;
+    let value: Value = serde_json::from_slice(&raw)?;
+    let formatted = if pretty {
+        let mut s = serde_json::to_string_pretty(&value)?;
+        s.push('\n');
+        s.into_bytes()
+    } else {
+        canonical_bytes(&value)?
+    };
+    if check {
+        if raw == formatted {
+            return Ok(ExitCode::SUCCESS);
+        }
+        eprintln!("{}: not formatted", path.display());
+        return Ok(ExitCode::FAILURE);
+    }
+    fs::write(path, formatted)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_hash(path: &Path, write: bool) -> Result<ExitCode> {
+    let (value, _) = load_card_value(path)?;
+    if write {
+        if is_avif(path) {
+            bail!("--write is only supported for JSON files; repack .avif with `mare pack`");
+        }
+        let mut card: MareCard = serde_json::from_value(value)?;
+        let hash = stamp_hash(&mut card)?;
+        let mut text = serde_json::to_string_pretty(&card)?;
+        text.push('\n');
+        fs::write(path, text)?;
+        println!("{hash}");
+    } else {
+        println!("{}", compute_card_hash(&value)?);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_keygen(secret_out: Option<&Path>) -> Result<ExitCode> {
+    let (sk, pk) = generate_keypair()?;
+    if let Some(out) = secret_out {
+        fs::write(out, format!("{sk}\n"))?;
+        println!("public_key: ed25519:{pk}");
+        println!("secret_key written to {}", out.display());
+    } else {
+        println!("public_key: ed25519:{pk}");
+        println!("secret_key: {sk}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_sign(path: &Path, key: &str) -> Result<ExitCode> {
+    if is_avif(path) {
+        bail!("sign operates on JSON files; repack .avif with `mare pack`");
+    }
+    let secret = read_key_arg(key)?;
+    let (value, _) = load_card_value(path)?;
+    let mut card: MareCard = serde_json::from_value(value)?;
+    let sig = sign_card(&mut card, &secret)?;
+    let mut text = serde_json::to_string_pretty(&card)?;
+    text.push('\n');
+    fs::write(path, text)?;
+    println!("signed with {}", sig.key_id);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_verify(path: &Path, key: Option<&str>) -> Result<ExitCode> {
+    let (value, unpacked) = load_card_value(path)?;
+    let hash_ok = verify_hash(&value)?;
+    let key_str = match key {
+        Some(k) => Some(read_key_arg(k)?),
+        None => None,
+    };
+    let sig_ok = verify_signature(&value, key_str.as_deref())?;
+    if let Some(u) = &unpacked {
+        verify_asset_hashes(u, &value)?;
+    }
     println!(
-        "\
-mare {} (spec {} {})
-
-CLI for linting, converting, and packing MARE character cards.
-
-Usage:
-  mare --version
-  mare --help
-
-Commands (planned):
-  lint     Validate and lint a .mare.json or .avif card
-  pack     Embed canonical JSON and assets into a single .avif card
-  unpack   Extract JSON and assets from a .avif card
-  convert  Convert between TavernCard V1/V2/V3 and MARE",
-        env!("CARGO_PKG_VERSION"),
-        mare_core::SPEC_NAME,
-        mare_core::SPEC_VERSION,
+        "hash: {}, signature: {}",
+        if hash_ok { "valid" } else { "absent" },
+        if sig_ok { "valid" } else { "absent" }
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_pack(
+    card_path: &Path,
+    image_path: &Path,
+    output: &Path,
+    allow_errors: bool,
+) -> Result<ExitCode> {
+    let (value, _) = load_card_value(card_path)?;
+    let mut card: MareCard = serde_json::from_value(value)?;
+    stamp_hash(&mut card)?;
+    let stamped_value = serde_json::to_value(&card)?;
+
+    if !allow_errors {
+        let report = lint_value(&stamped_value);
+        if report.has_errors() {
+            for err in report.errors() {
+                eprintln!("error [{}] {}: {}", err.code, err.path, err.message);
+            }
+            bail!(
+                "refusing to pack card with {} lint error(s) (pass --allow-errors to override)",
+                report.errors().count()
+            );
+        }
+    }
+
+    let avif_bytes = fs::read(image_path)?;
+    let packed = pack_card_into_avif(&avif_bytes, &stamped_value)?;
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(output, packed)?;
+    println!("packed {}", output.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_unpack(avif_path: &Path, output_dir: &Path) -> Result<ExitCode> {
+    let raw = fs::read(avif_path)?;
+    let unpacked = unpack_avif(&raw)?;
+    fs::create_dir_all(output_dir)?;
+
+    let value: Value = serde_json::from_slice(&unpacked.card_json)?;
+    let mut pretty = serde_json::to_string_pretty(&value)?;
+    pretty.push('\n');
+    let card_out = output_dir.join("card.mare.json");
+    fs::write(&card_out, pretty)?;
+
+    let items_dir = output_dir.join("items");
+    let mut extracted = 0usize;
+    for item in &unpacked.items {
+        if item.id == unpacked.card_item_id {
+            continue;
+        }
+        fs::create_dir_all(&items_dir)?;
+        let ext = match &item.item_type {
+            b"av01" => "avif",
+            b"mime" if item.content_type.as_deref() == Some("audio/opus") => "opus",
+            _ => "bin",
+        };
+        let path = items_dir.join(format!("item_{}.{ext}", item.id));
+        fs::write(path, &item.data)?;
+        extracted += 1;
+    }
+    println!(
+        "extracted {} and {} item(s) to {}",
+        card_out.display(),
+        extracted,
+        output_dir.display()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_convert(
+    input: &Path,
+    output: &Path,
+    to: Option<ConvertTarget>,
+    image: Option<&Path>,
+) -> Result<ExitCode> {
+    let target = to.unwrap_or_else(|| {
+        if is_png(output) {
+            ConvertTarget::Tavern
+        } else {
+            ConvertTarget::Mare
+        }
+    });
+
+    match target {
+        ConvertTarget::Mare => {
+            let label = input.file_name().and_then(|s| s.to_str());
+            let raw = fs::read(input)?;
+            let imported = if is_png(input) {
+                import_tavern_png(&raw, label)?
+            } else {
+                let json: Value = serde_json::from_slice(&raw)?;
+                import_tavern_json(&json, label)?
+            };
+            for w in &imported.warnings {
+                eprintln!("warning: {w}");
+            }
+            if is_avif(output) {
+                let avif_in =
+                    image.context("converting directly to .avif requires --image <avatar.avif>")?;
+                let avif_bytes = fs::read(avif_in)?;
+                let packed =
+                    pack_card_into_avif(&avif_bytes, &serde_json::to_value(&imported.card)?)?;
+                fs::write(output, packed)?;
+            } else {
+                let mut text = serde_json::to_string_pretty(&imported.card)?;
+                text.push('\n');
+                fs::write(output, text)?;
+            }
+            println!("converted {} -> {}", input.display(), output.display());
+        }
+        ConvertTarget::Tavern => {
+            let (value, _) = load_card_value(input)?;
+            let card: MareCard = serde_json::from_value(value)?;
+            if is_png(output) {
+                let base_png = image.context("exporting to .png requires --image <avatar.png>")?;
+                let png_bytes = fs::read(base_png)?;
+                let out_bytes = export_tavern_png(&card, &png_bytes)?;
+                fs::write(output, out_bytes)?;
+            } else {
+                let mut text = serde_json::to_string_pretty(&export_tavern_json(&card))?;
+                text.push('\n');
+                fs::write(output, text)?;
+            }
+            println!("converted {} -> {}", input.display(), output.display());
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_render(card_path: &Path, text: &str, user: &str, seed: u64) -> Result<ExitCode> {
+    let (value, _) = load_card_value(card_path)?;
+    let card: MareCard = serde_json::from_value(value)?;
+    let ctx = RenderContext::new(&card)
+        .with_user_name(user)
+        .with_seed(seed);
+    println!("{}", render(text, &ctx)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_schema(part: Option<&str>) -> Result<ExitCode> {
+    match part {
+        None => {
+            for name in list_schemas() {
+                println!("{name}");
+            }
+        }
+        Some(name) => {
+            let schema =
+                get_schema(name).with_context(|| format!("unknown schema part '{name}'"))?;
+            print!("{schema}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run() -> Result<ExitCode> {
+    let cli = Cli::parse();
+    match cli.command {
+        Command::Lint { path, strict, json } => cmd_lint(&path, strict, json),
+        Command::Fmt {
+            path,
+            pretty,
+            check,
+        } => cmd_fmt(&path, pretty, check),
+        Command::Hash { path, write } => cmd_hash(&path, write),
+        Command::Keygen { secret_out } => cmd_keygen(secret_out.as_deref()),
+        Command::Sign { path, key } => cmd_sign(&path, &key),
+        Command::Verify { path, key } => cmd_verify(&path, key.as_deref()),
+        Command::Pack {
+            card,
+            image,
+            output,
+            allow_errors,
+        } => cmd_pack(&card, &image, &output, allow_errors),
+        Command::Unpack { avif, output } => cmd_unpack(&avif, &output),
+        Command::Convert {
+            input,
+            output,
+            to,
+            image,
+        } => cmd_convert(&input, &output, to, image.as_deref()),
+        Command::Render {
+            card,
+            text,
+            user,
+            seed,
+        } => cmd_render(&card, &text, &user, seed),
+        Command::Schema { part } => cmd_schema(part.as_deref()),
+    }
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None | Some("-h" | "--help") => {
-            print_help();
-            ExitCode::SUCCESS
-        }
-        Some("-V" | "--version") => {
-            println!(
-                "mare {} (spec {} {})",
-                env!("CARGO_PKG_VERSION"),
-                mare_core::SPEC_NAME,
-                mare_core::SPEC_VERSION,
-            );
-            ExitCode::SUCCESS
-        }
-        Some(other) => {
-            eprintln!("error: unknown argument '{other}'\nRun 'mare --help' for usage.");
+    match run() {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err:#}");
             ExitCode::FAILURE
         }
     }

@@ -9,3 +9,21 @@ description = "Core library for MARE (Modular Actor & Roleplay Entity) character
 
 [lints]
 workspace = true
+
+[dependencies]
+base64 = "0.23.1"
+chrono = { version = "0.4.46", features = ["serde"] }
+crc32fast = "1.5.6"
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "rand_core"] }
+getrandom = "0.4.4"
+hex = "0.4.3"
+jsonschema = { version = "0.68.0", default-features = false }
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_json_canonicalizer = "0.4.1"
+sha2 = "0.11.3"
+thiserror = "2.0.27"
+unicode-normalization = "0.1.26"
+uuid = { version = "1.30.0", features = ["v7", "serde"] }
+zstd = "0.14.6"

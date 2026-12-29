@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mare.spec/schema/1.0/integrity.schema.json",
+  "title": "MARE 1.0 Integrity",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["canonicalization"],
+  "properties": {
+    "canonicalization": { "const": "jcs" },
+    "hash": { "$ref": "common.schema.json#/$defs/sha256" },
+    "signature": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["alg", "key_id", "sig", "signed_at"],
+      "properties": {
+        "alg": { "const": "ed25519" },
+        "key_id": { "type": "string", "minLength": 1 },
+        "sig": { "type": "string", "minLength": 1 },
+        "signed_at": { "$ref": "common.schema.json#/$defs/utcTimestamp" }
+      }
+    }
+  }
+}

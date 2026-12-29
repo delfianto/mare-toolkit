@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mare.spec/schema/1.0/attributes.schema.json",
+  "title": "MARE 1.0 Attributes",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "age": { "$ref": "#/$defs/age" },
+    "species": { "$ref": "#/$defs/species" },
+    "gender": { "$ref": "#/$defs/gender" },
+    "occupation": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "nationality": { "type": ["string", "null"] },
+    "orientation": { "type": ["string", "null"] },
+    "relationship_to_user": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "age": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": { "type": ["integer", "null"], "minimum": 0 },
+        "descriptor": { "type": ["string", "null"] }
+      }
+    },
+    "species": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value"],
+      "properties": {
+        "value": { "type": "string", "minLength": 1 },
+        "canonical": { "$ref": "common.schema.json#/$defs/slug" }
+      }
+    },
+    "gender": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value"],
+      "properties": {
+        "value": { "enum": ["male", "female", "non-binary", "other"] },
+        "custom": { "type": ["string", "null"] }
+      },
+      "if": {
+        "properties": { "value": { "const": "other" } }
+      },
+      "then": {
+        "required": ["custom"],
+        "properties": { "custom": { "type": "string", "minLength": 1 } }
+      }
+    }
+  }
+}

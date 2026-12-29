@@ -22,10 +22,11 @@ cargo run -p mare-cli -- --help
 
 ### Fast iteration settings
 
-- `[profile.dev]` in `Cargo.toml` sets `debug = "line-tables-only"`, `split-debuginfo = "unpacked"`, and `incremental = true` so rebuilds stay quick while preserving file/line backtraces.
-- `[profile.dev.package."*"]` builds dependencies once at `opt-level = 2` while workspace crates compile at `opt-level = 0`.
+- Pinned to Rust `1.101.0` (`edition = "2024"`, `resolver = "3"`) via [rust-toolchain.toml](rust-toolchain.toml).
+- `[profile.dev]` and `[profile.test]` in [Cargo.toml](Cargo.toml) use `debug = "line-tables-only"` and `incremental = true` (aligned with the parent `/srv/project/github/.cargo/config.toml`).
+- `[profile.dev.package."*"]` compiles dependencies once at `opt-level = 2` with `debug = 0`, while workspace crates and `[profile.dev.build-override]` stay at `opt-level = 0`.
 - `.cargo/config.toml` configures `clang` + `lld` on `x86_64-unknown-linux-gnu`. Install `clang` and `lld` locally (or override `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER` if unavailable).
-- Optional compiler cache: `RUSTC_WRAPPER=sccache cargo test --workspace`.
+- Optional compiler cache: `RUSTC_WRAPPER=sccache cargo test --workspace` (already enabled automatically under `/srv/project/github/`).
 
 ## License
 

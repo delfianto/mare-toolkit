@@ -8,7 +8,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.101.0"
 license = "MIT"
 repository = "https://github.com/delfianto/mare-toolkit"
 
@@ -18,18 +18,27 @@ unsafe_code = "forbid"
 [workspace.lints.clippy]
 all = "warn"
 
-# Fast dev iteration: skip heavy debuginfo (keep file:line for backtraces),
-# leave debuginfo unpacked to skip linker merging, and compile dependencies
-# once with optimizations while workspace crates stay at opt-level = 0.
+# Fast dev iteration aligned with /srv/project/github/.cargo/config.toml.
+# Keep line tables for workspace backtraces, skip dep debuginfo, compile deps
+# once with optimizations, and keep build scripts/proc-macros fast at opt-level 0.
 [profile.dev]
 debug = "line-tables-only"
 incremental = true
-split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 opt-level = 2
+debug = 0
+
+[profile.dev.build-override]
+opt-level = 0
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
 
 [profile.release]
+opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = "symbols"
+panic = "abort"
+strip = true

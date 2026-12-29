@@ -44,8 +44,8 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           command: build
-          args: --release --manifest-path crates/mare-py/Cargo.toml --out dist --compatibility manylinux_2_35
-          manylinux: "2_35"
+          args: --release --manifest-path crates/mare-py/Cargo.toml --out dist
+          manylinux: "auto"
       - uses: actions/upload-artifact@v7
         with:
           name: mare-core-wheel

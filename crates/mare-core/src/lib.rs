@@ -4,6 +4,7 @@ pub mod aicc;
 pub mod bundle;
 pub mod compat;
 mod compat_parse;
+pub mod compile;
 pub mod container;
 pub mod error;
 pub mod integrity;

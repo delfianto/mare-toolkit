@@ -1,10 +1,12 @@
-//! Single-file AVIF/HEIF (ISO-BMFF) item container reader and writer.
+//! Single-file AVIF/HEIF (ISO-BMFF) multi-item container reader, merger, and extractor.
 //!
 //! Reads and writes `application/vnd.mare.character+json` (`content_encoding = "zstd"`)
-//! as a native HEIF `mime` item inside `.avif`, leaving image bytes untouched
-//! (zero pixel re-encoding).
+//! alongside one or more AV1 image items (`av01`) and optional auxiliary/data items
+//! inside a single `.avif`, leaving coded image bytes untouched (zero pixel re-encoding).
+//! Properly parses, deduplicates, and remaps `iprp` (`ipco`/`ipma`) and `iref`
+//! (`auxl`/`thmb`/`dimg`/`cdsc`) so every embedded image decodes standalone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -14,6 +16,7 @@ use crate::integrity::{canonical_bytes, sha256_prefixed};
 
 const CARD_ITEM_NAME: &str = "mare:card";
 const CARD_CONTENT_ENCODING: &str = "zstd";
+const ZSTD_LEVEL: i32 = 19;
 
 /// Decoded item entry from an ISO-BMFF `meta` box.
 #[derive(Debug, Clone)]
@@ -27,6 +30,32 @@ pub struct ContainerItem {
     pub data: Vec<u8>,
 }
 
+/// Source `.avif` image input passed to [`pack_multi_avif`].
+#[derive(Debug, Clone)]
+pub struct AvifImageInput {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Source non-image data item (e.g. `audio/opus`) passed to [`pack_multi_avif`].
+#[derive(Debug, Clone)]
+pub struct ExtraItemInput {
+    pub name: String,
+    pub content_type: String,
+    pub content_encoding: Option<String>,
+    pub bytes: Vec<u8>,
+}
+
+/// Assigned metadata for one packed item returned to the compiler callback.
+#[derive(Debug, Clone)]
+pub struct PackedItemMeta {
+    pub id: u32,
+    pub bytes: u64,
+    pub hash: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
 /// Extracted card JSON and items from a packed `.avif` file.
 #[derive(Debug, Clone)]
 pub struct UnpackedAvif {
@@ -34,9 +63,10 @@ pub struct UnpackedAvif {
     pub card_item_id: u32,
     pub card_json: Vec<u8>,
     pub items: Vec<ContainerItem>,
+    pub image_item_ids: Vec<u32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct RawBox {
     box_type: [u8; 4],
     payload: Vec<u8>,
@@ -58,10 +88,30 @@ struct IlocEntry {
 }
 
 #[derive(Debug, Clone)]
+struct IpmaAssoc {
+    essential: bool,
+    /// 1-based index into `ipco` (0 means none).
+    index: usize,
+}
+
+#[derive(Debug, Clone)]
+struct IpmaEntry {
+    item_id: u32,
+    assocs: Vec<IpmaAssoc>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ParsedIprp {
+    ipco: Vec<RawBox>,
+    ipma: Vec<IpmaEntry>,
+}
+
+#[derive(Debug, Clone)]
 struct ParsedMeta {
     primary_item_id: u32,
     items: Vec<ContainerItem>,
     irefs: Vec<IrefEntry>,
+    iprp: ParsedIprp,
     extra_boxes: Vec<RawBox>,
 }
 
@@ -247,6 +297,64 @@ fn parse_iref(payload: &[u8]) -> Result<Vec<IrefEntry>, MareError> {
     Ok(entries)
 }
 
+fn parse_ipma(payload: &[u8]) -> Result<Vec<IpmaEntry>, MareError> {
+    if payload.len() < 8 {
+        return Err(MareError::Container("truncated ipma box".into()));
+    }
+    let version = payload[0];
+    let flags = u32::from_be_bytes([0, payload[1], payload[2], payload[3]]);
+    let wide_idx = (flags & 1) != 0;
+    let entry_count = read_u32(payload, 4)? as usize;
+    let mut off = 8usize;
+    let mut entries = Vec::with_capacity(entry_count);
+
+    for _ in 0..entry_count {
+        let item_id = if version < 1 {
+            let id = u32::from(read_u16(payload, off)?);
+            off += 2;
+            id
+        } else {
+            let id = read_u32(payload, off)?;
+            off += 4;
+            id
+        };
+        let assoc_count = *payload
+            .get(off)
+            .ok_or_else(|| MareError::Container("truncated ipma association_count".into()))?
+            as usize;
+        off += 1;
+        let mut assocs = Vec::with_capacity(assoc_count);
+        for _ in 0..assoc_count {
+            let (essential, index) = if wide_idx {
+                let raw = read_u16(payload, off)?;
+                off += 2;
+                ((raw & 0x8000) != 0, (raw & 0x7fff) as usize)
+            } else {
+                let raw = *payload
+                    .get(off)
+                    .ok_or_else(|| MareError::Container("truncated ipma assoc".into()))?;
+                off += 1;
+                ((raw & 0x80) != 0, (raw & 0x7f) as usize)
+            };
+            assocs.push(IpmaAssoc { essential, index });
+        }
+        entries.push(IpmaEntry { item_id, assocs });
+    }
+    Ok(entries)
+}
+
+fn parse_iprp(payload: &[u8]) -> Result<ParsedIprp, MareError> {
+    let mut out = ParsedIprp::default();
+    for child in parse_boxes(payload)? {
+        match &child.box_type {
+            b"ipco" => out.ipco = parse_boxes(&child.payload)?,
+            b"ipma" => out.ipma.extend(parse_ipma(&child.payload)?),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 fn parse_iloc(payload: &[u8]) -> Result<Vec<IlocEntry>, MareError> {
     let version = *payload
         .first()
@@ -332,6 +440,7 @@ fn parse_meta(file_bytes: &[u8], meta_payload: &[u8]) -> Result<ParsedMeta, Mare
     let mut primary_item_id = 1u32;
     let mut items = Vec::new();
     let mut irefs = Vec::new();
+    let mut iprp = ParsedIprp::default();
     let mut ilocs = Vec::new();
     let mut extra_boxes = Vec::new();
     let mut idat_bytes: Option<Vec<u8>> = None;
@@ -341,6 +450,7 @@ fn parse_meta(file_bytes: &[u8], meta_payload: &[u8]) -> Result<ParsedMeta, Mare
             b"pitm" => primary_item_id = parse_pitm(&child.payload)?,
             b"iinf" => items = parse_iinf(&child.payload)?,
             b"iref" => irefs = parse_iref(&child.payload)?,
+            b"iprp" => iprp = parse_iprp(&child.payload)?,
             b"iloc" => ilocs = parse_iloc(&child.payload)?,
             b"idat" => {
                 idat_bytes = Some(child.payload.clone());
@@ -394,8 +504,34 @@ fn parse_meta(file_bytes: &[u8], meta_payload: &[u8]) -> Result<ParsedMeta, Mare
         primary_item_id,
         items,
         irefs,
+        iprp,
         extra_boxes,
     })
+}
+
+fn parse_avif_file(avif_bytes: &[u8]) -> Result<(Vec<RawBox>, Vec<RawBox>, ParsedMeta), MareError> {
+    let top_boxes = parse_boxes(avif_bytes)?;
+    let mut pre_meta_boxes = Vec::new();
+    let mut other_boxes = Vec::new();
+    let mut meta_payload = None;
+
+    for b in top_boxes {
+        match &b.box_type {
+            b"ftyp" => pre_meta_boxes.push(b),
+            b"meta" if meta_payload.is_none() => meta_payload = Some(b.payload),
+            b"mdat" => {}
+            _ => other_boxes.push(b),
+        }
+    }
+    if pre_meta_boxes.is_empty() {
+        return Err(MareError::Container(
+            "missing ftyp box (not an ISO-BMFF/AVIF file)".into(),
+        ));
+    }
+    let meta_payload = meta_payload
+        .ok_or_else(|| MareError::Container("missing meta box in AVIF container".into()))?;
+    let meta = parse_meta(avif_bytes, &meta_payload)?;
+    Ok((pre_meta_boxes, other_boxes, meta))
 }
 
 fn encode_box(box_type: &[u8; 4], payload: &[u8]) -> Vec<u8> {
@@ -483,6 +619,41 @@ fn encode_iref(irefs: &[IrefEntry]) -> Option<Vec<u8>> {
     Some(encode_box(b"iref", &payload))
 }
 
+fn encode_iprp(iprp: &ParsedIprp) -> Option<Vec<u8>> {
+    if iprp.ipco.is_empty() && iprp.ipma.is_empty() {
+        return None;
+    }
+    let mut ipco_payload = Vec::new();
+    for b in &iprp.ipco {
+        ipco_payload.extend_from_slice(&encode_box(&b.box_type, &b.payload));
+    }
+    let use_v1 = iprp.ipma.iter().any(|e| e.item_id > u32::from(u16::MAX));
+    let wide_idx = iprp.ipco.len() > 127;
+    let mut ipma_payload = vec![u8::from(use_v1), 0, 0, u8::from(wide_idx)];
+    ipma_payload.extend_from_slice(&(iprp.ipma.len() as u32).to_be_bytes());
+    for entry in &iprp.ipma {
+        if use_v1 {
+            ipma_payload.extend_from_slice(&entry.item_id.to_be_bytes());
+        } else {
+            ipma_payload.extend_from_slice(&(entry.item_id as u16).to_be_bytes());
+        }
+        ipma_payload.push(entry.assocs.len() as u8);
+        for a in &entry.assocs {
+            if wide_idx {
+                let raw = (a.index as u16 & 0x7fff) | if a.essential { 0x8000 } else { 0 };
+                ipma_payload.extend_from_slice(&raw.to_be_bytes());
+            } else {
+                let raw = (a.index as u8 & 0x7f) | if a.essential { 0x80 } else { 0 };
+                ipma_payload.push(raw);
+            }
+        }
+    }
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&encode_box(b"ipco", &ipco_payload));
+    payload.extend_from_slice(&encode_box(b"ipma", &ipma_payload));
+    Some(encode_box(b"iprp", &payload))
+}
+
 fn encode_iloc(
     items: &[ContainerItem],
     mdat_data_start: u64,
@@ -492,7 +663,7 @@ fn encode_iloc(
     let use_v2 = items.iter().any(|i| i.id > u32::from(u16::MAX));
     let mut payload = vec![if use_v2 { 2 } else { 0 }, 0, 0, 0];
     payload.push((offset_size << 4) | (length_size & 0x0f));
-    payload.push(0); // base_offset_size = 0, reserved/index_size = 0
+    payload.push(0);
     if use_v2 {
         payload.extend_from_slice(&(items.len() as u32).to_be_bytes());
     } else {
@@ -503,12 +674,12 @@ fn encode_iloc(
     for item in items {
         if use_v2 {
             payload.extend_from_slice(&item.id.to_be_bytes());
-            payload.extend_from_slice(&0u16.to_be_bytes()); // construction_method = 0 (file offset)
+            payload.extend_from_slice(&0u16.to_be_bytes());
         } else {
             payload.extend_from_slice(&(item.id as u16).to_be_bytes());
         }
-        payload.extend_from_slice(&0u16.to_be_bytes()); // data_reference_index = 0
-        payload.extend_from_slice(&1u16.to_be_bytes()); // extent_count = 1
+        payload.extend_from_slice(&0u16.to_be_bytes());
+        payload.extend_from_slice(&1u16.to_be_bytes());
         let abs_offset = mdat_data_start + rel;
         let len = item.data.len() as u64;
         if offset_size == 8 {
@@ -551,6 +722,9 @@ fn encode_meta(
     if let Some(iref) = encode_iref(&meta.irefs) {
         payload.extend_from_slice(&iref);
     }
+    if let Some(iprp) = encode_iprp(&meta.iprp) {
+        payload.extend_from_slice(&iprp);
+    }
     for b in &meta.extra_boxes {
         if &b.box_type != b"hdlr" {
             payload.extend_from_slice(&encode_box(&b.box_type, &b.payload));
@@ -565,38 +739,349 @@ fn encode_meta(
     encode_box(b"meta", &payload)
 }
 
-/// Pack canonical JCS JSON (`zstd`-compressed) into an existing `.avif` file
-/// without modifying or re-encoding any existing image/media items.
-/// Replaces any previous MARE card item idempotently.
-pub fn pack_card_into_avif(avif_bytes: &[u8], card_value: &Value) -> Result<Vec<u8>, MareError> {
-    let jcs = canonical_bytes(card_value)?;
-    let compressed = zstd::bulk::compress(&jcs, 19)
-        .map_err(|e| MareError::Compression(format!("zstd compress failed: {e}")))?;
+fn build_ftyp_avif() -> RawBox {
+    let mut ftyp = Vec::new();
+    ftyp.extend_from_slice(b"avif");
+    ftyp.extend_from_slice(&0u32.to_be_bytes());
+    ftyp.extend_from_slice(b"avifmif1miaf");
+    RawBox {
+        box_type: *b"ftyp",
+        payload: ftyp,
+    }
+}
 
-    let top_boxes = parse_boxes(avif_bytes)?;
-    let mut pre_meta_boxes = Vec::new();
-    let mut other_boxes = Vec::new();
-    let mut meta_payload = None;
+fn write_avif_container(
+    pre_meta_boxes: &[RawBox],
+    other_boxes: &[RawBox],
+    meta: &ParsedMeta,
+) -> Result<Vec<u8>, MareError> {
+    let mut prefix = Vec::new();
+    for b in pre_meta_boxes {
+        prefix.extend_from_slice(&encode_box(&b.box_type, &b.payload));
+    }
+    for b in other_boxes {
+        prefix.extend_from_slice(&encode_box(&b.box_type, &b.payload));
+    }
 
-    for b in top_boxes {
-        match &b.box_type {
-            b"ftyp" => pre_meta_boxes.push(b),
-            b"meta" if meta_payload.is_none() => meta_payload = Some(b.payload),
-            b"mdat" => {}
-            _ => other_boxes.push(b),
+    let mut mdat_payload = Vec::new();
+    for item in &meta.items {
+        mdat_payload.extend_from_slice(&item.data);
+    }
+
+    let offset_size = 4u8;
+    let length_size = 4u8;
+    let placeholder_meta = encode_meta(meta, 0, offset_size, length_size);
+    let mdat_data_start = (prefix.len() + placeholder_meta.len() + 8) as u64;
+    if mdat_data_start + mdat_payload.len() as u64 > u64::from(u32::MAX) {
+        return Err(MareError::Container(
+            "AVIF output exceeds 4 GiB offset limit".into(),
+        ));
+    }
+    let final_meta = encode_meta(meta, mdat_data_start, offset_size, length_size);
+    debug_assert_eq!(placeholder_meta.len(), final_meta.len());
+
+    let mdat = encode_box(b"mdat", &mdat_payload);
+    let mut out = Vec::with_capacity(prefix.len() + final_meta.len() + mdat.len());
+    out.extend_from_slice(&prefix);
+    out.extend_from_slice(&final_meta);
+    out.extend_from_slice(&mdat);
+    Ok(out)
+}
+
+/// Extract `(width, height)` from an item's `ispe` property box if present.
+fn item_dimensions(meta: &ParsedMeta, item_id: u32) -> (Option<u32>, Option<u32>) {
+    let Some(entry) = meta.iprp.ipma.iter().find(|e| e.item_id == item_id) else {
+        return (None, None);
+    };
+    for assoc in &entry.assocs {
+        if assoc.index == 0 {
+            continue;
+        }
+        if let Some(prop) = meta.iprp.ipco.get(assoc.index - 1)
+            && &prop.box_type == b"ispe"
+            && prop.payload.len() >= 12
+        {
+            let w = read_u32(&prop.payload, 4).ok();
+            let h = read_u32(&prop.payload, 8).ok();
+            return (w, h);
+        }
+    }
+    (None, None)
+}
+
+/// Collect the item IDs belonging to one image (`root_id` plus any `auxl`/`thmb` pointing to it
+/// and any `dimg` tiles referenced by it).
+fn collect_image_subgraph(meta: &ParsedMeta, root_id: u32) -> BTreeSet<u32> {
+    let mut keep = BTreeSet::new();
+    let mut stack = vec![root_id];
+    while let Some(cur) = stack.pop() {
+        if !keep.insert(cur) {
+            continue;
+        }
+        for r in &meta.irefs {
+            match &r.ref_type {
+                b"auxl" | b"thmb" if r.to_ids.contains(&cur) => stack.push(r.from_id),
+                b"dimg" if r.from_id == cur => {
+                    for &to in &r.to_ids {
+                        stack.push(to);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    keep
+}
+
+/// Append a subgraph of items from `src_meta` into `dst_meta`, deduplicating `ipco` entries
+/// and remapping `item_id`, `ipma`, and `iref` references.
+fn append_subgraph(
+    src_meta: &ParsedMeta,
+    src_root_id: u32,
+    root_name_override: Option<&str>,
+    dst_meta: &mut ParsedMeta,
+    ipco_dedup: &mut BTreeMap<RawBox, usize>,
+    next_id: &mut u32,
+) -> Result<u32, MareError> {
+    let keep = collect_image_subgraph(src_meta, src_root_id);
+    if !keep.contains(&src_root_id) {
+        return Err(MareError::Container(format!(
+            "source AVIF missing image item {src_root_id}"
+        )));
+    }
+
+    // Map primary item first so the avatar always gets item_id = 1.
+    let mut id_map = BTreeMap::new();
+    id_map.insert(src_root_id, *next_id);
+    *next_id += 1;
+    for &old_id in &keep {
+        if old_id != src_root_id {
+            id_map.insert(old_id, *next_id);
+            *next_id += 1;
         }
     }
 
-    if pre_meta_boxes.is_empty() {
-        return Err(MareError::Container(
-            "missing ftyp box (not an ISO-BMFF/AVIF file)".into(),
-        ));
+    for item in &src_meta.items {
+        let Some(&new_id) = id_map.get(&item.id) else {
+            continue;
+        };
+        if item.content_type.as_deref() == Some(CARD_MIME_TYPE) {
+            continue;
+        }
+        let mut cloned = item.clone();
+        cloned.id = new_id;
+        if item.id == src_root_id
+            && let Some(name) = root_name_override
+        {
+            cloned.name = name.to_string();
+        }
+        dst_meta.items.push(cloned);
     }
-    let meta_payload = meta_payload
-        .ok_or_else(|| MareError::Container("missing meta box in AVIF container".into()))?;
-    let mut meta = parse_meta(avif_bytes, &meta_payload)?;
 
-    // Drop any prior MARE card item and its iref links so repacking is idempotent.
+    // Remap ipco/ipma with deduplication.
+    for entry in &src_meta.iprp.ipma {
+        let Some(&new_item_id) = id_map.get(&entry.item_id) else {
+            continue;
+        };
+        let mut new_assocs = Vec::with_capacity(entry.assocs.len());
+        for a in &entry.assocs {
+            if a.index == 0 {
+                new_assocs.push(IpmaAssoc {
+                    essential: a.essential,
+                    index: 0,
+                });
+                continue;
+            }
+            let Some(prop) = src_meta.iprp.ipco.get(a.index - 1) else {
+                continue;
+            };
+            let new_idx = if let Some(&existing) = ipco_dedup.get(prop) {
+                existing
+            } else {
+                dst_meta.iprp.ipco.push(prop.clone());
+                let idx = dst_meta.iprp.ipco.len();
+                ipco_dedup.insert(prop.clone(), idx);
+                idx
+            };
+            new_assocs.push(IpmaAssoc {
+                essential: a.essential,
+                index: new_idx,
+            });
+        }
+        dst_meta.iprp.ipma.push(IpmaEntry {
+            item_id: new_item_id,
+            assocs: new_assocs,
+        });
+    }
+
+    // Remap iref entries whose endpoints all live in this subgraph.
+    for r in &src_meta.irefs {
+        if let Some(&new_from) = id_map.get(&r.from_id) {
+            let new_tos: Vec<u32> = r
+                .to_ids
+                .iter()
+                .filter_map(|id| id_map.get(id).copied())
+                .collect();
+            if !new_tos.is_empty() {
+                dst_meta.irefs.push(IrefEntry {
+                    ref_type: r.ref_type,
+                    from_id: new_from,
+                    to_ids: new_tos,
+                });
+            }
+        }
+    }
+
+    Ok(id_map[&src_root_id])
+}
+
+/// Pack multiple standalone `.avif` images plus optional non-image items and a MARE card JSON
+/// payload into a single self-contained `.avif` container (zero pixel re-encoding).
+///
+/// The callback receives `(image_metas, extra_metas)` with assigned `#item=N` IDs and raw
+/// SHA-256 hashes so the caller can update `assets[]`, stamp `integrity.hash` / signature,
+/// lint, and return the final `Value` to embed as `zstd(JCS(card))`.
+pub fn pack_multi_avif<F>(
+    images: &[AvifImageInput],
+    extras: &[ExtraItemInput],
+    finalize_card: F,
+) -> Result<Vec<u8>, MareError>
+where
+    F: FnOnce(&[PackedItemMeta], &[PackedItemMeta]) -> Result<Value, MareError>,
+{
+    let Some(first) = images.first() else {
+        return Err(MareError::Container(
+            "at least one AVIF image (avatar) is required".into(),
+        ));
+    };
+
+    let (pre_meta_boxes, other_boxes, first_meta) = parse_avif_file(&first.bytes)?;
+    let mut dst_meta = ParsedMeta {
+        primary_item_id: 1,
+        items: Vec::new(),
+        irefs: Vec::new(),
+        iprp: ParsedIprp::default(),
+        extra_boxes: first_meta
+            .extra_boxes
+            .iter()
+            .filter(|b| &b.box_type == b"hdlr")
+            .cloned()
+            .collect(),
+    };
+    let mut ipco_dedup = BTreeMap::new();
+    let mut next_id = 1u32;
+    let mut image_metas = Vec::with_capacity(images.len());
+
+    // First image becomes pitm = 1.
+    let first_root = append_subgraph(
+        &first_meta,
+        first_meta.primary_item_id,
+        Some(&first.name),
+        &mut dst_meta,
+        &mut ipco_dedup,
+        &mut next_id,
+    )?;
+    dst_meta.primary_item_id = first_root;
+    let (w, h) = item_dimensions(&dst_meta, first_root);
+    let data = &dst_meta
+        .items
+        .iter()
+        .find(|i| i.id == first_root)
+        .ok_or_else(|| MareError::Container("missing merged primary item".into()))?
+        .data;
+    image_metas.push(PackedItemMeta {
+        id: first_root,
+        bytes: data.len() as u64,
+        hash: sha256_prefixed(data),
+        width: w,
+        height: h,
+    });
+
+    // Additional AVIF images (01.avif, 02.avif, ...).
+    for img in &images[1..] {
+        let (_, _, src_meta) = parse_avif_file(&img.bytes)?;
+        let root_id = append_subgraph(
+            &src_meta,
+            src_meta.primary_item_id,
+            Some(&img.name),
+            &mut dst_meta,
+            &mut ipco_dedup,
+            &mut next_id,
+        )?;
+        let (w, h) = item_dimensions(&dst_meta, root_id);
+        let data = &dst_meta
+            .items
+            .iter()
+            .find(|i| i.id == root_id)
+            .ok_or_else(|| MareError::Container("missing merged gallery item".into()))?
+            .data;
+        image_metas.push(PackedItemMeta {
+            id: root_id,
+            bytes: data.len() as u64,
+            hash: sha256_prefixed(data),
+            width: w,
+            height: h,
+        });
+    }
+
+    // Optional extra mime items (e.g. audio/opus voice clips).
+    let mut extra_metas = Vec::with_capacity(extras.len());
+    for ex in extras {
+        let id = next_id;
+        next_id += 1;
+        extra_metas.push(PackedItemMeta {
+            id,
+            bytes: ex.bytes.len() as u64,
+            hash: sha256_prefixed(&ex.bytes),
+            width: None,
+            height: None,
+        });
+        dst_meta.items.push(ContainerItem {
+            id,
+            item_type: *b"mime",
+            protection_index: 0,
+            name: ex.name.clone(),
+            content_type: Some(ex.content_type.clone()),
+            content_encoding: ex.content_encoding.clone(),
+            data: ex.bytes.clone(),
+        });
+    }
+
+    // Finalize card JSON now that all #item=N IDs and hashes are known.
+    let card_value = finalize_card(&image_metas, &extra_metas)?;
+    let jcs = canonical_bytes(&card_value)?;
+    let compressed = zstd::bulk::compress(&jcs, ZSTD_LEVEL)
+        .map_err(|e| MareError::Compression(format!("zstd compress failed: {e}")))?;
+
+    let card_id = next_id;
+    dst_meta.items.push(ContainerItem {
+        id: card_id,
+        item_type: *b"mime",
+        protection_index: 0,
+        name: CARD_ITEM_NAME.into(),
+        content_type: Some(CARD_MIME_TYPE.into()),
+        content_encoding: Some(CARD_CONTENT_ENCODING.into()),
+        data: compressed,
+    });
+    dst_meta.irefs.push(IrefEntry {
+        ref_type: *b"cdsc",
+        from_id: card_id,
+        to_ids: vec![dst_meta.primary_item_id],
+    });
+
+    write_avif_container(&pre_meta_boxes, &other_boxes, &dst_meta)
+}
+
+/// Pack canonical JCS JSON (`zstd`-compressed) into an existing `.avif` file
+/// without modifying or re-encoding any existing image/media items.
+/// Preserves `iprp` (`ipco`/`ipma`) and replaces any prior MARE card item idempotently.
+pub fn pack_card_into_avif(avif_bytes: &[u8], card_value: &Value) -> Result<Vec<u8>, MareError> {
+    let jcs = canonical_bytes(card_value)?;
+    let compressed = zstd::bulk::compress(&jcs, ZSTD_LEVEL)
+        .map_err(|e| MareError::Compression(format!("zstd compress failed: {e}")))?;
+
+    let (pre_meta_boxes, other_boxes, mut meta) = parse_avif_file(avif_bytes)?;
+
     let old_card_ids: Vec<u32> = meta
         .items
         .iter()
@@ -622,51 +1107,89 @@ pub fn pack_card_into_avif(avif_bytes: &[u8], card_value: &Value) -> Result<Vec<
         to_ids: vec![meta.primary_item_id],
     });
 
-    // Drop idat from extra_boxes? Keep untouched; all rebuilt items live in mdat at method=0.
+    // All rebuilt items live in mdat at construction_method = 0.
     meta.extra_boxes.retain(|b| &b.box_type != b"idat");
 
-    let mut prefix = Vec::new();
-    for b in &pre_meta_boxes {
-        prefix.extend_from_slice(&encode_box(&b.box_type, &b.payload));
-    }
-    for b in &other_boxes {
-        prefix.extend_from_slice(&encode_box(&b.box_type, &b.payload));
-    }
+    write_avif_container(&pre_meta_boxes, &other_boxes, &meta)
+}
 
-    let mut mdat_payload = Vec::new();
+/// Return standalone displayable image item IDs (`pitm` first, excluding `auxl`/`thmb`/tile children).
+fn standalone_image_ids(meta: &ParsedMeta) -> Vec<u32> {
+    let mut dependent = BTreeSet::new();
+    for r in &meta.irefs {
+        match &r.ref_type {
+            b"auxl" | b"thmb" => {
+                dependent.insert(r.from_id);
+            }
+            b"dimg" => {
+                for &to in &r.to_ids {
+                    dependent.insert(to);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut ids = Vec::new();
+    if meta.items.iter().any(|i| i.id == meta.primary_item_id) {
+        ids.push(meta.primary_item_id);
+    }
     for item in &meta.items {
-        mdat_payload.extend_from_slice(&item.data);
+        if item.id != meta.primary_item_id
+            && matches!(&item.item_type, b"av01" | b"grid")
+            && !dependent.contains(&item.id)
+        {
+            ids.push(item.id);
+        }
+    }
+    ids
+}
+
+/// Reconstruct one embedded image item (plus its `auxl`/`thmb`/`dimg` dependencies and
+/// `ipco`/`ipma` properties) as a standalone valid `.avif` file without re-encoding pixels.
+pub fn extract_image_avif(avif_bytes: &[u8], item_id: u32) -> Result<Vec<u8>, MareError> {
+    let (_, _, src_meta) = parse_avif_file(avif_bytes)?;
+    let target = src_meta
+        .items
+        .iter()
+        .find(|i| i.id == item_id)
+        .ok_or_else(|| MareError::Container(format!("missing item {item_id} in AVIF")))?;
+    if !matches!(&target.item_type, b"av01" | b"grid") {
+        return Err(MareError::Container(format!(
+            "item {item_id} is not an image item"
+        )));
     }
 
-    let offset_size = 4u8;
-    let length_size = 4u8;
-    let placeholder_meta = encode_meta(&meta, 0, offset_size, length_size);
-    let mdat_data_start = (prefix.len() + placeholder_meta.len() + 8) as u64;
-    if mdat_data_start + mdat_payload.len() as u64 > u64::from(u32::MAX) {
-        return Err(MareError::Container(
-            "AVIF output exceeds 4 GiB offset limit".into(),
-        ));
-    }
-    let final_meta = encode_meta(&meta, mdat_data_start, offset_size, length_size);
-    debug_assert_eq!(placeholder_meta.len(), final_meta.len());
+    let mut dst_meta = ParsedMeta {
+        primary_item_id: 1,
+        items: Vec::new(),
+        irefs: Vec::new(),
+        iprp: ParsedIprp::default(),
+        extra_boxes: src_meta
+            .extra_boxes
+            .iter()
+            .filter(|b| &b.box_type == b"hdlr")
+            .cloned()
+            .collect(),
+    };
+    let mut ipco_dedup = BTreeMap::new();
+    let mut next_id = 1u32;
+    let new_root = append_subgraph(
+        &src_meta,
+        item_id,
+        None,
+        &mut dst_meta,
+        &mut ipco_dedup,
+        &mut next_id,
+    )?;
+    dst_meta.primary_item_id = new_root;
 
-    let mdat = encode_box(b"mdat", &mdat_payload);
-    let mut out = Vec::with_capacity(prefix.len() + final_meta.len() + mdat.len());
-    out.extend_from_slice(&prefix);
-    out.extend_from_slice(&final_meta);
-    out.extend_from_slice(&mdat);
-    Ok(out)
+    write_avif_container(&[build_ftyp_avif()], &[], &dst_meta)
 }
 
 /// Extract the embedded MARE card JSON and all container items from a `.avif` file.
 pub fn unpack_avif(avif_bytes: &[u8]) -> Result<UnpackedAvif, MareError> {
-    let top_boxes = parse_boxes(avif_bytes)?;
-    let meta_payload = top_boxes
-        .iter()
-        .find(|b| &b.box_type == b"meta")
-        .map(|b| &b.payload)
-        .ok_or_else(|| MareError::Container("missing meta box in AVIF container".into()))?;
-    let meta = parse_meta(avif_bytes, meta_payload)?;
+    let (_, _, meta) = parse_avif_file(avif_bytes)?;
+    let image_item_ids = standalone_image_ids(&meta);
 
     let card_item = meta
         .items
@@ -694,6 +1217,7 @@ pub fn unpack_avif(avif_bytes: &[u8]) -> Result<UnpackedAvif, MareError> {
         card_item_id: card_item.id,
         card_json,
         items: meta.items,
+        image_item_ids,
     })
 }
 
@@ -732,12 +1256,15 @@ pub fn verify_asset_hashes(unpacked: &UnpackedAvif, card_value: &Value) -> Resul
 /// Build a minimal synthetic AVIF container for testing container round-trips.
 #[cfg(test)]
 pub fn build_synthetic_avif(avatar_bytes: &[u8]) -> Vec<u8> {
-    let mut ftyp = Vec::new();
-    ftyp.extend_from_slice(b"avif");
-    ftyp.extend_from_slice(&0u32.to_be_bytes());
-    ftyp.extend_from_slice(b"avifmif1miaf");
-    let ftyp_box = encode_box(b"ftyp", &ftyp);
+    build_synthetic_avif_with_dims(avatar_bytes, 64, 64)
+}
 
+#[cfg(test)]
+pub fn build_synthetic_avif_with_dims(avatar_bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mut ispe = vec![0u8; 12];
+    ispe[4..8].copy_from_slice(&width.to_be_bytes());
+    ispe[8..12].copy_from_slice(&height.to_be_bytes());
+    let pixi = vec![0, 0, 0, 0, 3, 8, 8, 8];
     let meta = ParsedMeta {
         primary_item_id: 1,
         items: vec![ContainerItem {
@@ -750,13 +1277,34 @@ pub fn build_synthetic_avif(avatar_bytes: &[u8]) -> Vec<u8> {
             data: avatar_bytes.to_vec(),
         }],
         irefs: Vec::new(),
+        iprp: ParsedIprp {
+            ipco: vec![
+                RawBox {
+                    box_type: *b"ispe",
+                    payload: ispe,
+                },
+                RawBox {
+                    box_type: *b"pixi",
+                    payload: pixi,
+                },
+            ],
+            ipma: vec![IpmaEntry {
+                item_id: 1,
+                assocs: vec![
+                    IpmaAssoc {
+                        essential: false,
+                        index: 1,
+                    },
+                    IpmaAssoc {
+                        essential: false,
+                        index: 2,
+                    },
+                ],
+            }],
+        },
         extra_boxes: Vec::new(),
     };
-    let placeholder = encode_meta(&meta, 0, 4, 4);
-    let mdat_start = (ftyp_box.len() + placeholder.len() + 8) as u64;
-    let final_meta = encode_meta(&meta, mdat_start, 4, 4);
-    let mdat = encode_box(b"mdat", avatar_bytes);
-    [ftyp_box, final_meta, mdat].concat()
+    write_avif_container(&[build_ftyp_avif()], &[], &meta).expect("synthetic avif")
 }
 
 #[cfg(test)]
@@ -794,5 +1342,68 @@ mod tests {
             serde_json::from_slice::<Value>(&unpacked2.card_json).unwrap(),
             card2
         );
+    }
+
+    #[test]
+    fn merges_multiple_avif_images_dedups_ipco_and_extracts_standalone() {
+        let img1 = build_synthetic_avif_with_dims(b"av1-avatar-bytes", 128, 128);
+        let img2 = build_synthetic_avif_with_dims(b"av1-gallery-one", 256, 128);
+        let img3 = build_synthetic_avif_with_dims(b"av1-gallery-two", 256, 128);
+        let packed = pack_multi_avif(
+            &[
+                AvifImageInput {
+                    name: "avatar".into(),
+                    bytes: img1,
+                },
+                AvifImageInput {
+                    name: "img:01".into(),
+                    bytes: img2,
+                },
+                AvifImageInput {
+                    name: "img:02".into(),
+                    bytes: img3,
+                },
+            ],
+            &[ExtraItemInput {
+                name: "voice:sample".into(),
+                content_type: "audio/opus".into(),
+                content_encoding: None,
+                bytes: b"opus-bytes".to_vec(),
+            }],
+            |imgs, extras| {
+                assert_eq!(imgs.len(), 3);
+                assert_eq!(imgs[0].id, 1);
+                assert_eq!((imgs[0].width, imgs[0].height), (Some(128), Some(128)));
+                assert_eq!((imgs[1].width, imgs[1].height), (Some(256), Some(128)));
+                assert_eq!(extras.len(), 1);
+                Ok(json!({
+                    "spec": "mare",
+                    "assets": [
+                        { "id": "avatar", "role": "portrait", "path": format!("#item={}", imgs[0].id), "mime": "image/avif", "hash": imgs[0].hash },
+                        { "id": "img_01", "role": "gallery", "path": format!("#item={}", imgs[1].id), "mime": "image/avif", "hash": imgs[1].hash },
+                        { "id": "img_02", "role": "gallery", "path": format!("#item={}", imgs[2].id), "mime": "image/avif", "hash": imgs[2].hash },
+                        { "id": "voice", "role": "voice", "path": format!("#item={}", extras[0].id), "mime": "audio/opus", "hash": extras[0].hash }
+                    ]
+                }))
+            },
+        )
+        .unwrap();
+
+        let unpacked = unpack_avif(&packed).unwrap();
+        assert_eq!(unpacked.image_item_ids, vec![1, 2, 3]);
+        assert_eq!(unpacked.items.len(), 5);
+        let card_val: Value = serde_json::from_slice(&unpacked.card_json).unwrap();
+        verify_asset_hashes(&unpacked, &card_val).unwrap();
+
+        // Deduped ipco: pixi(8,8,8) shared by all 3, ispe(256x128) shared by 2 & 3 -> 3 boxes total.
+        let (_, _, parsed_meta) = parse_avif_file(&packed).unwrap();
+        assert_eq!(parsed_meta.iprp.ipco.len(), 3);
+
+        // Extract standalone AVIF for item 2 and confirm dimensions + bytes.
+        let extracted2 = extract_image_avif(&packed, 2).unwrap();
+        let (_, _, meta2) = parse_avif_file(&extracted2).unwrap();
+        assert_eq!(meta2.primary_item_id, 1);
+        assert_eq!(item_dimensions(&meta2, 1), (Some(256), Some(128)));
+        assert_eq!(meta2.items[0].data, b"av1-gallery-one");
     }
 }

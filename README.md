@@ -5,7 +5,7 @@ Standalone Rust toolkit for **MARE** (*Modular Actor & Roleplay Entity*), a draf
 ## Workspace layout
 
 - `spec/schema/1.0/` — modular draft 2020-12 JSON Schemas (vendored offline into `mare-core`).
-- `crates/mare-core` — core library (`model`, `schema`, `lint`, `taxonomy`, `integrity`, `yaml`, `container`, `bundle`, `template`, `compat`, `aicc`).
+- `crates/mare-core` — core library (`model`, `schema`, `lint`, `taxonomy`, `integrity`, `yaml`, `container`, `bundle`, `compile`, `template`, `compat`, `aicc`).
 - `crates/mare-cli` — `mare` command-line executable.
 - `docs/` — working draft design dossier (moved from `the-bannered-mare/notes/`).
 
@@ -43,8 +43,9 @@ mare hash <path-or-dir> [--write]                    # compute/stamp integrity.h
 mare keygen [--secret-out key.b64]                   # generate Ed25519 keypair (base64url)
 mare sign <path-or-dir> --key key.b64                # stamp hash + Ed25519 signature
 mare verify <path-or-dir> [--key pub.b64]            # verify hash, signature, and asset hashes
+mare compile card_dir/ -o out.avif [--key k.b64] [--slim] # compile folder + multi-AVIF images into one self-contained .avif (default: lossless)
 mare pack <path-or-dir> [--image a.avif] -o out.avif # embed zstd(JCS(card)) without re-encoding pixels (defaults to <dir>/avatar.avif)
-mare unpack out.avif -o out_dir/ [--json]            # extract card.mare.yaml (or .json) + container items
+mare unpack out.avif -o out_dir/ [--json] [--dir]    # extract card source + standalone avatar.avif / 01.avif / ... items
 mare render <path-or-dir> --text "Hi {char}"         # render mare-tmpl@1 templates
 ```
 

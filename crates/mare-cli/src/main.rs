@@ -13,7 +13,10 @@ use mare_core::bundle::{
 use mare_core::compat::{
     export_tavern_json, export_tavern_png, import_tavern_json, import_tavern_png,
 };
-use mare_core::container::{pack_card_into_avif, unpack_avif, verify_asset_hashes};
+use mare_core::compile::{CompileOptions, compile_card_dir};
+use mare_core::container::{
+    extract_image_avif, pack_card_into_avif, unpack_avif, verify_asset_hashes,
+};
 use mare_core::integrity::{
     canonical_bytes, compute_card_hash, generate_keypair, sign_card, stamp_hash, verify_hash,
     verify_signature,
@@ -83,6 +86,21 @@ enum Command {
         #[arg(long)]
         key: Option<String>,
     },
+    /// Compile a folderized card directory (YAML + avatar.avif + 01.avif...) into one self-contained .avif.
+    Compile {
+        dir: PathBuf,
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Optional Ed25519 secret key (path or base64url) to sign the compiled artifact.
+        #[arg(long)]
+        key: Option<String>,
+        /// Strip provenance.notes and third-party extensions from the compiled payload (default: lossless).
+        #[arg(long)]
+        slim: bool,
+        /// Skip refusing cards with lint errors.
+        #[arg(long)]
+        allow_errors: bool,
+    },
     /// Embed canonical zstd-compressed MARE JSON into an existing .avif container.
     Pack {
         card: PathBuf,
@@ -95,7 +113,7 @@ enum Command {
         #[arg(long)]
         allow_errors: bool,
     },
-    /// Extract card source (card.mare.yaml by default, or --json for card.mare.json) and items from .avif.
+    /// Extract card source and standalone images/items from a compiled .avif card.
     Unpack {
         avif: PathBuf,
         #[arg(short, long)]
@@ -103,6 +121,9 @@ enum Command {
         /// Write extracted card as JSON instead of YAML.
         #[arg(long)]
         json: bool,
+        /// Split extracted card into folderized YAML files (card.yaml + profile.yaml + ...).
+        #[arg(long)]
+        dir: bool,
     },
     /// Convert between TavernCard V1/V2/V3 (.png/.json), .aicc bundles, and MARE (.mare.yaml/.mare.json/.avif/dir).
     Convert {
@@ -366,6 +387,42 @@ fn cmd_verify(path: &Path, key: Option<&str>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn cmd_compile(
+    dir: &Path,
+    output: &Path,
+    key: Option<&str>,
+    slim: bool,
+    allow_errors: bool,
+) -> Result<ExitCode> {
+    let signing_key = match key {
+        Some(k) => Some(read_key_arg(k)?),
+        None => None,
+    };
+    let compiled = compile_card_dir(
+        dir,
+        &CompileOptions {
+            signing_key,
+            slim,
+            allow_errors,
+        },
+    )?;
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(output, &compiled.avif_bytes)?;
+    println!(
+        "compiled {} ({} image(s), {} extra item(s), {} bytes, {} warning(s))",
+        output.display(),
+        compiled.image_count,
+        compiled.extra_item_count,
+        compiled.avif_bytes.len(),
+        compiled.report.warnings().count()
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_pack(
     card_path: &Path,
     image_path: Option<&Path>,
@@ -409,39 +466,70 @@ fn cmd_pack(
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_unpack(avif_path: &Path, output_dir: &Path, as_json: bool) -> Result<ExitCode> {
+fn cmd_unpack(
+    avif_path: &Path,
+    output_dir: &Path,
+    as_json: bool,
+    as_dir: bool,
+) -> Result<ExitCode> {
     let raw = fs::read(avif_path)?;
     let unpacked = unpack_avif(&raw)?;
     fs::create_dir_all(output_dir)?;
 
     let value: Value = serde_json::from_slice(&unpacked.card_json)?;
-    let card_out = output_dir.join(if as_json {
-        "card.mare.json"
+    if as_dir {
+        write_card_dir(output_dir, &value)?;
     } else {
-        "card.mare.yaml"
-    });
-    write_card_value(&card_out, &value)?;
+        let card_out = output_dir.join(if as_json {
+            "card.mare.json"
+        } else {
+            "card.mare.yaml"
+        });
+        write_card_value(&card_out, &value)?;
+    }
 
-    let items_dir = output_dir.join("items");
-    let mut extracted = 0usize;
+    // Reconstruct every standalone displayable image as its own valid .avif.
+    let mut extracted_imgs = 0usize;
+    let mut emitted_ids = std::collections::HashSet::new();
+    for (idx, &img_id) in unpacked.image_item_ids.iter().enumerate() {
+        let standalone = extract_image_avif(&raw, img_id)?;
+        let fname = if idx == 0 {
+            "avatar.avif".to_string()
+        } else {
+            format!("{idx:02}.avif")
+        };
+        fs::write(output_dir.join(fname), standalone)?;
+        emitted_ids.insert(img_id);
+        extracted_imgs += 1;
+    }
+
+    // Also emit non-image mime items (excluding mare:card).
+    let mut extracted_other = 0usize;
     for item in &unpacked.items {
-        if item.id == unpacked.card_item_id {
+        if item.id == unpacked.card_item_id
+            || emitted_ids.contains(&item.id)
+            || !matches!(&item.item_type, b"mime")
+        {
             continue;
         }
-        fs::create_dir_all(&items_dir)?;
-        let ext = match &item.item_type {
-            b"av01" => "avif",
-            b"mime" if item.content_type.as_deref() == Some("audio/opus") => "opus",
+        let ext = match item.content_type.as_deref() {
+            Some("audio/opus") => "opus",
+            Some("audio/ogg") => "ogg",
+            Some("audio/mpeg") => "mp3",
+            Some("audio/wav") => "wav",
             _ => "bin",
         };
-        let path = items_dir.join(format!("item_{}.{ext}", item.id));
-        fs::write(path, &item.data)?;
-        extracted += 1;
+        fs::write(
+            output_dir.join(format!("item_{}.{ext}", item.id)),
+            &item.data,
+        )?;
+        extracted_other += 1;
     }
+
     println!(
-        "extracted {} and {} item(s) to {}",
-        card_out.display(),
-        extracted,
+        "extracted {} image(s) and {} extra item(s) to {}",
+        extracted_imgs,
+        extracted_other,
         output_dir.display()
     );
     Ok(ExitCode::SUCCESS)
@@ -599,13 +687,25 @@ fn run() -> Result<ExitCode> {
         Command::Keygen { secret_out } => cmd_keygen(secret_out.as_deref()),
         Command::Sign { path, key } => cmd_sign(&path, &key),
         Command::Verify { path, key } => cmd_verify(&path, key.as_deref()),
+        Command::Compile {
+            dir,
+            output,
+            key,
+            slim,
+            allow_errors,
+        } => cmd_compile(&dir, &output, key.as_deref(), slim, allow_errors),
         Command::Pack {
             card,
             image,
             output,
             allow_errors,
         } => cmd_pack(&card, image.as_deref(), &output, allow_errors),
-        Command::Unpack { avif, output, json } => cmd_unpack(&avif, &output, json),
+        Command::Unpack {
+            avif,
+            output,
+            json,
+            dir,
+        } => cmd_unpack(&avif, &output, json, dir),
         Command::Convert {
             input,
             output,

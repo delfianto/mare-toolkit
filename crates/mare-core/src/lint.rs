@@ -236,9 +236,29 @@ fn check_legacy_macros(value: &Value, report: &mut LintReport) {
         "/scene/scenario",
         "/prompt/system",
         "/prompt/post_history",
+        "/prompt/depth_prompt/text",
     ] {
         if let Some(text) = value.pointer(ptr).and_then(Value::as_str) {
             scan_string(ptr, text);
+        }
+    }
+    if let Some(rules) = value
+        .pointer("/profile/behavior_rules")
+        .and_then(Value::as_array)
+    {
+        for (i, r) in rules.iter().enumerate() {
+            if let Some(text) = r.get("rule").and_then(Value::as_str) {
+                scan_string(&format!("/profile/behavior_rules/{i}/rule"), text);
+            }
+        }
+    }
+    if let Some(cast) = value.pointer("/cast").and_then(Value::as_array) {
+        for (i, c) in cast.iter().enumerate() {
+            for field in ["appearance", "personality", "backstory", "voice", "notes"] {
+                if let Some(text) = c.get(field).and_then(Value::as_str) {
+                    scan_string(&format!("/cast/{i}/{field}"), text);
+                }
+            }
         }
     }
     if let Some(greetings) = value.pointer("/scene/greetings").and_then(Value::as_array) {

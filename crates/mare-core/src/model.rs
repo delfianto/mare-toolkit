@@ -26,6 +26,8 @@ pub struct MareCard {
     pub profile: Profile,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<Voice>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cast: Vec<CastMember>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scene: Option<Scene>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -160,6 +162,8 @@ pub struct Age {
     pub value: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub descriptor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub apparent: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +204,12 @@ pub struct Appearance {
     pub hair: Option<Hair>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eyes: Option<Eyes>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub face: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anatomy: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinguishing_marks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -226,7 +236,7 @@ pub struct Eyes {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,6 +248,58 @@ pub struct Profile {
     pub personality_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backstory: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub likes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dislikes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fears: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaws: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quirks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behavior_rules: Vec<BehaviorRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BehaviorRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    pub rule: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CastMember {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub age: Option<Age>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gender: Option<Gender>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub species: Option<Species>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub personality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backstory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub likes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dislikes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +392,14 @@ pub enum TurnRole {
     System,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DepthPrompt {
+    pub text: String,
+    pub depth: u32,
+    pub role: MessageRole,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PromptConfig {
@@ -337,6 +407,8 @@ pub struct PromptConfig {
     pub system: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub post_history: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth_prompt: Option<DepthPrompt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template_dialect: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

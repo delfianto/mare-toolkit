@@ -25,6 +25,7 @@ const TOP_LEVEL_ORDER: &[&str] = &[
     "appearance",
     "profile",
     "voice",
+    "cast",
     "scene",
     "dialogue_examples",
     "prompt",

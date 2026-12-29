@@ -22,7 +22,8 @@
       "additionalProperties": false,
       "properties": {
         "value": { "type": ["integer", "null"], "minimum": 0 },
-        "descriptor": { "type": ["string", "null"] }
+        "descriptor": { "type": ["string", "null"] },
+        "apparent": { "type": ["string", "null"] }
       }
     },
     "species": {

@@ -30,6 +30,10 @@
     "appearance": { "$ref": "#/$defs/appearance" },
     "profile": { "$ref": "#/$defs/profile" },
     "voice": { "$ref": "#/$defs/voice" },
+    "cast": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/castMember" }
+    },
     "scene": { "$ref": "#/$defs/scene" },
     "dialogue_examples": {
       "type": "array",
@@ -81,6 +85,9 @@
             "color": { "type": ["string", "null"] }
           }
         },
+        "face": { "type": ["string", "null"] },
+        "scent": { "type": ["string", "null"] },
+        "anatomy": { "type": ["string", "null"] },
         "distinguishing_marks": {
           "type": "array",
           "items": { "type": "string" }
@@ -98,6 +105,34 @@
         "detail": { "type": "string" }
       }
     },
+    "behaviorRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule"],
+      "properties": {
+        "trigger": { "type": ["string", "null"] },
+        "rule": { "type": "string", "minLength": 1 }
+      }
+    },
+    "castMember": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "role": { "type": ["string", "null"] },
+        "age": { "$ref": "attributes.schema.json#/$defs/age" },
+        "gender": { "$ref": "attributes.schema.json#/$defs/gender" },
+        "species": { "$ref": "attributes.schema.json#/$defs/species" },
+        "appearance": { "type": ["string", "null"] },
+        "personality": { "type": ["string", "null"] },
+        "backstory": { "type": ["string", "null"] },
+        "voice": { "type": ["string", "null"] },
+        "likes": { "type": "array", "items": { "type": "string" } },
+        "dislikes": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": ["string", "null"] }
+      }
+    },
     "profile": {
       "type": "object",
       "additionalProperties": false,
@@ -110,7 +145,18 @@
           "items": { "$ref": "#/$defs/personalityTrait" }
         },
         "personality_text": { "type": ["string", "null"] },
-        "backstory": { "type": ["string", "null"] }
+        "backstory": { "type": ["string", "null"] },
+        "likes": { "type": "array", "items": { "type": "string" } },
+        "dislikes": { "type": "array", "items": { "type": "string" } },
+        "goals": { "type": "array", "items": { "type": "string" } },
+        "fears": { "type": "array", "items": { "type": "string" } },
+        "flaws": { "type": "array", "items": { "type": "string" } },
+        "quirks": { "type": "array", "items": { "type": "string" } },
+        "abilities": { "type": "array", "items": { "type": "string" } },
+        "behavior_rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/behaviorRule" }
+        }
       }
     },
     "voice": {
@@ -188,12 +234,23 @@
         }
       }
     },
+    "depthPrompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "depth", "role"],
+      "properties": {
+        "text": { "type": "string" },
+        "depth": { "type": "integer", "minimum": 0 },
+        "role": { "enum": ["system", "user", "assistant"] }
+      }
+    },
     "prompt": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "system": { "type": ["string", "null"] },
         "post_history": { "type": ["string", "null"] },
+        "depth_prompt": { "$ref": "#/$defs/depthPrompt" },
         "template_dialect": { "const": "mare-tmpl@1" },
         "wrap_user_as": { "type": ["string", "null"] }
       }

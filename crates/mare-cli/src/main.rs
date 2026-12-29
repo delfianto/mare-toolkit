@@ -5,6 +5,11 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use mare_core::MareCard;
+use mare_core::aicc::import_aicc_bundle;
+use mare_core::bundle::{
+    format_card_dir, is_card_dir, load_card_dir, unformatted_files_in_dir, verify_dir_asset_hashes,
+    write_card_dir,
+};
 use mare_core::compat::{
     export_tavern_json, export_tavern_png, import_tavern_json, import_tavern_png,
 };
@@ -81,9 +86,9 @@ enum Command {
     /// Embed canonical zstd-compressed MARE JSON into an existing .avif container.
     Pack {
         card: PathBuf,
-        /// Input AVIF image carrying the avatar pixels (not re-encoded).
+        /// Input AVIF image carrying the avatar pixels (defaults to <card>/images/avatar.avif for card folders).
         #[arg(long)]
-        image: PathBuf,
+        image: Option<PathBuf>,
         #[arg(short, long)]
         output: PathBuf,
         /// Skip refusing cards with lint errors.
@@ -99,7 +104,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Convert between TavernCard V1/V2/V3 (.png/.json) and MARE (.mare.yaml/.mare.json/.avif).
+    /// Convert between TavernCard V1/V2/V3 (.png/.json), .aicc bundles, and MARE (.mare.yaml/.mare.json/.avif/dir).
     Convert {
         input: PathBuf,
         #[arg(short, long)]
@@ -109,6 +114,12 @@ enum Command {
         /// Base PNG image used when exporting a TavernCard .png.
         #[arg(long)]
         image: Option<PathBuf>,
+        /// Extract embedded assets (e.g. from .aicc bundles) next to the output file.
+        #[arg(long)]
+        extract_assets: bool,
+        /// Write a folderized multi-YAML card directory (card.yaml + profile.yaml + ...).
+        #[arg(long)]
+        dir: bool,
     },
     /// Render a mare-tmpl@1 template string against a card.
     Render {
@@ -146,6 +157,12 @@ fn is_png(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("png"))
 }
 
+fn is_aicc(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("aicc"))
+}
+
 fn is_yaml(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -153,6 +170,10 @@ fn is_yaml(path: &Path) -> bool {
 }
 
 fn load_card_value(path: &Path) -> Result<(Value, Option<mare_core::container::UnpackedAvif>)> {
+    if is_card_dir(path) {
+        let value = load_card_dir(path)?;
+        return Ok((value, None));
+    }
     let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
     if is_avif(path) {
         let unpacked = unpack_avif(&raw)?;
@@ -173,6 +194,10 @@ fn load_card_value(path: &Path) -> Result<(Value, Option<mare_core::container::U
 }
 
 fn write_card_value(path: &Path, value: &Value) -> Result<()> {
+    if is_card_dir(path) {
+        write_card_dir(path, value)?;
+        return Ok(());
+    }
     let text = if is_yaml(path) {
         to_mare_yaml(value)
     } else {
@@ -203,6 +228,10 @@ fn cmd_lint(path: &Path, strict: bool, as_json: bool) -> Result<ExitCode> {
         && let Err(err) = verify_asset_hashes(u, &value)
     {
         report.push_error("asset-hash-mismatch", "/assets", err.to_string());
+    } else if is_card_dir(path)
+        && let Err(err) = verify_dir_asset_hashes(path, &value)
+    {
+        report.push_error("asset-hash-mismatch", "/assets", err.to_string());
     }
 
     if as_json {
@@ -231,6 +260,20 @@ fn cmd_lint(path: &Path, strict: bool, as_json: bool) -> Result<ExitCode> {
 }
 
 fn cmd_fmt(path: &Path, pretty: bool, check: bool) -> Result<ExitCode> {
+    if is_card_dir(path) {
+        if check {
+            let dirty = unformatted_files_in_dir(path)?;
+            if dirty.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            for f in dirty {
+                eprintln!("{}/{f}: not formatted", path.display());
+            }
+            return Ok(ExitCode::FAILURE);
+        }
+        format_card_dir(path)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if is_avif(path) {
         bail!("fmt operates on YAML/JSON authoring files, not packed .avif");
     }
@@ -312,6 +355,8 @@ fn cmd_verify(path: &Path, key: Option<&str>) -> Result<ExitCode> {
     let sig_ok = verify_signature(&value, key_str.as_deref())?;
     if let Some(u) = &unpacked {
         verify_asset_hashes(u, &value)?;
+    } else if is_card_dir(path) {
+        verify_dir_asset_hashes(path, &value)?;
     }
     println!(
         "hash: {}, signature: {}",
@@ -323,10 +368,17 @@ fn cmd_verify(path: &Path, key: Option<&str>) -> Result<ExitCode> {
 
 fn cmd_pack(
     card_path: &Path,
-    image_path: &Path,
+    image_path: Option<&Path>,
     output: &Path,
     allow_errors: bool,
 ) -> Result<ExitCode> {
+    let resolved_image = match image_path {
+        Some(p) => p.to_path_buf(),
+        None if is_card_dir(card_path) && card_path.join("images/avatar.avif").is_file() => {
+            card_path.join("images/avatar.avif")
+        }
+        None => bail!("--image <avatar.avif> is required unless <card>/images/avatar.avif exists"),
+    };
     let (value, _) = load_card_value(card_path)?;
     let mut card: MareCard = serde_json::from_value(value)?;
     stamp_hash(&mut card)?;
@@ -345,7 +397,7 @@ fn cmd_pack(
         }
     }
 
-    let avif_bytes = fs::read(image_path)?;
+    let avif_bytes = fs::read(&resolved_image)?;
     let packed = pack_card_into_avif(&avif_bytes, &stamped_value)?;
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()
@@ -400,6 +452,8 @@ fn cmd_convert(
     output: &Path,
     to: Option<ConvertTarget>,
     image: Option<&Path>,
+    extract_assets: bool,
+    as_dir: bool,
 ) -> Result<ExitCode> {
     let target = to.unwrap_or_else(|| {
         if is_png(output) {
@@ -413,24 +467,61 @@ fn cmd_convert(
         ConvertTarget::Mare => {
             let label = input.file_name().and_then(|s| s.to_str());
             let raw = fs::read(input)?;
-            let imported = if is_png(input) {
-                import_tavern_png(&raw, label)?
+            let (card, warnings, assets) = if is_aicc(input) {
+                let res = import_aicc_bundle(&raw, label, extract_assets)?;
+                (res.card, res.warnings, res.assets)
+            } else if is_png(input) {
+                let res = import_tavern_png(&raw, label)?;
+                (res.card, res.warnings, Vec::new())
             } else {
                 let json: Value = serde_json::from_slice(&raw)?;
-                import_tavern_json(&json, label)?
+                let res = import_tavern_json(&json, label)?;
+                (res.card, res.warnings, Vec::new())
             };
-            for w in &imported.warnings {
+            for w in &warnings {
                 eprintln!("warning: {w}");
+            }
+            let write_dir = as_dir || output.is_dir() || output.extension().is_none();
+            if extract_assets && !assets.is_empty() {
+                let asset_dir = if write_dir {
+                    output.join("images")
+                } else {
+                    output
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .to_path_buf()
+                };
+                fs::create_dir_all(&asset_dir)?;
+                for a in &assets {
+                    fs::write(asset_dir.join(&a.file_name), &a.bytes)?;
+                }
             }
             if is_avif(output) {
                 let avif_in =
                     image.context("converting directly to .avif requires --image <avatar.avif>")?;
                 let avif_bytes = fs::read(avif_in)?;
-                let packed =
-                    pack_card_into_avif(&avif_bytes, &serde_json::to_value(&imported.card)?)?;
+                let packed = pack_card_into_avif(&avif_bytes, &serde_json::to_value(&card)?)?;
                 fs::write(output, packed)?;
+            } else if write_dir {
+                let mut val = serde_json::to_value(&card)?;
+                if extract_assets
+                    && !assets.is_empty()
+                    && let Some(arr) = val.get_mut("assets").and_then(Value::as_array_mut)
+                {
+                    for item in arr {
+                        if let Some(p) = item.get("path").and_then(Value::as_str)
+                            && !p.starts_with("images/")
+                        {
+                            item["path"] = Value::String(format!("images/{p}"));
+                        }
+                    }
+                    let mut updated: MareCard = serde_json::from_value(val)?;
+                    stamp_hash(&mut updated)?;
+                    val = serde_json::to_value(&updated)?;
+                }
+                write_card_dir(output, &val)?;
             } else {
-                write_card_value(output, &serde_json::to_value(&imported.card)?)?;
+                write_card_value(output, &serde_json::to_value(&card)?)?;
             }
             println!("converted {} -> {}", input.display(), output.display());
         }
@@ -497,14 +588,16 @@ fn run() -> Result<ExitCode> {
             image,
             output,
             allow_errors,
-        } => cmd_pack(&card, &image, &output, allow_errors),
+        } => cmd_pack(&card, image.as_deref(), &output, allow_errors),
         Command::Unpack { avif, output, json } => cmd_unpack(&avif, &output, json),
         Command::Convert {
             input,
             output,
             to,
             image,
-        } => cmd_convert(&input, &output, to, image.as_deref()),
+            extract_assets,
+            dir,
+        } => cmd_convert(&input, &output, to, image.as_deref(), extract_assets, dir),
         Command::Render {
             card,
             text,

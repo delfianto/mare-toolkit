@@ -9,16 +9,19 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::compat_parse::{
+    appearance_is_empty, clean_card_name, fold_quotes, html_to_plain_text, is_html_blob,
+    parse_description, parse_personality_field, rewrite_macros, split_name,
+};
 use crate::error::MareError;
 use crate::integrity::stamp_hash;
 use crate::model::{
-    ActorKind, Age, Attributes, Creator, DialogueExample, DialogueTurn, Gender, GenderValue,
-    Greeting, InsertionPosition, Lore, LoreActivation, LoreEntry, LoreMatch, LorePlacement,
-    MareCard, MessageRole, PersonalityTrait, Profile, PromptConfig, Pronouns, Provenance, Scene,
-    SecondaryLogic, Species, TurnRole,
+    ActorKind, Creator, DepthPrompt, DialogueExample, DialogueTurn, Greeting, InsertionPosition,
+    Lore, LoreActivation, LoreEntry, LoreMatch, LorePlacement, MareCard, MessageRole, Profile,
+    PromptConfig, Provenance, Scene, SecondaryLogic, TurnRole, Voice,
 };
 use crate::schema::CHARACTER_SCHEMA_URI;
-use crate::taxonomy::{route_legacy_tags, slugify};
+use crate::taxonomy::route_legacy_tags;
 
 const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
@@ -132,176 +135,6 @@ pub fn write_png_text_chunk(
         return Err(MareError::TavernCard("PNG missing IEND chunk".into()));
     }
     Ok(out)
-}
-
-/// Normalize curly/smart quotes and dashes commonly found in TavernCards.
-pub fn fold_quotes(input: &str) -> String {
-    input
-        .replace(['\u{2018}', '\u{2019}'], "'")
-        .replace(['\u{201C}', '\u{201D}'], "\"")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-}
-
-/// Reflow flattened bullet lists (`...   - Trait: detail   - Other: ...`).
-pub fn reflow_bullets(input: &str) -> String {
-    let Ok(re) = Regex::new(r"[ \t]{3,}-\s+") else {
-        return input.to_string();
-    };
-    re.replace_all(input.trim(), "\n- ").into_owned()
-}
-
-/// Try to parse bulleted `Trait: detail` lines into structured personality facets.
-fn parse_personality_facets(raw: &str) -> Option<Vec<PersonalityTrait>> {
-    let cleaned = reflow_bullets(&fold_quotes(raw));
-    let mut facets = Vec::new();
-    for line in cleaned.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let body = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))?;
-        let (trait_name, detail) = body.split_once(':')?;
-        let trait_name = trait_name.trim().trim_matches('*').trim();
-        let detail = detail.trim();
-        if trait_name.is_empty() {
-            return None;
-        }
-        facets.push(PersonalityTrait {
-            trait_name: trait_name.into(),
-            detail: detail.into(),
-        });
-    }
-    (!facets.is_empty()).then_some(facets)
-}
-
-/// Rewrite legacy `{{char}}`/`{{user}}` macros to MARE single-brace syntax.
-pub fn rewrite_macros(input: &str) -> String {
-    let folded = fold_quotes(input);
-    let Ok(re_char) = Regex::new(r"(?i)\{\{\s*char\s*\}\}") else {
-        return folded;
-    };
-    let s = re_char.replace_all(&folded, "{char}");
-    let Ok(re_user) = Regex::new(r"(?i)\{\{\s*user\s*\}\}") else {
-        return s.into_owned();
-    };
-    re_user.replace_all(&s, "{user}").into_owned()
-}
-
-fn extract_labeled_value(prose: &str, labels: &[&str]) -> Option<String> {
-    let pattern = format!(
-        r"(?im)^\s*(?:[\p{{So}}\p{{Sk}}\-*•]\s*)*\**\s*(?:{})\s*\**\s*:\s*\**\s*(.+?)\s*$",
-        labels.join("|")
-    );
-    let re = Regex::new(&pattern).ok()?;
-    if let Some(caps) = re.captures(prose) {
-        let val = caps.get(1)?.as_str().trim().trim_matches('*').trim();
-        if !val.is_empty() && !val.to_lowercase().contains("{user}") {
-            return Some(val.to_string());
-        }
-    }
-    extract_plist_value(prose, labels)
-}
-
-fn extract_plist_value(prose: &str, labels: &[&str]) -> Option<String> {
-    let pattern = format!(
-        r"(?im)\{{char\}}\s*(?:{})\s*\(([^)\r\n]+)\)",
-        labels.join("|")
-    );
-    let re = Regex::new(&pattern).ok()?;
-    let caps = re.captures(prose)?;
-    let val = caps.get(1)?.as_str().trim();
-    if val.is_empty() || val.to_lowercase().contains("{user}") {
-        None
-    } else {
-        Some(val.to_string())
-    }
-}
-
-fn extract_prose_age(prose: &str) -> Option<u32> {
-    let re = Regex::new(r"(?i)\b(\d{1,3})[\s-]+years?[\s-]+old\b").ok()?;
-    for caps in re.captures_iter(prose) {
-        let raw = caps.get(1)?.as_str();
-        if let Ok(num) = raw.parse::<u32>()
-            && num > 0
-        {
-            return Some(num);
-        }
-    }
-    None
-}
-
-fn infer_gender_from_pronouns(prose: &str) -> Option<GenderValue> {
-    let she_re = Regex::new(r"(?i)\b(?:she|her|hers|herself)\b").ok()?;
-    let he_re = Regex::new(r"(?i)\b(?:he|him|his|himself)\b").ok()?;
-    let she_count = she_re.find_iter(prose).count();
-    let he_count = he_re.find_iter(prose).count();
-    if she_count >= 2 && she_count >= he_count.saturating_mul(2) {
-        Some(GenderValue::Female)
-    } else if he_count >= 2 && he_count >= she_count.saturating_mul(2) {
-        Some(GenderValue::Male)
-    } else {
-        None
-    }
-}
-
-fn parse_gender_str(raw: &str) -> Gender {
-    match raw.trim().to_lowercase().as_str() {
-        "female" | "f" | "woman" | "girl" => Gender {
-            value: GenderValue::Female,
-            custom: None,
-        },
-        "male" | "m" | "man" | "boy" => Gender {
-            value: GenderValue::Male,
-            custom: None,
-        },
-        "non-binary" | "nonbinary" | "nb" => Gender {
-            value: GenderValue::NonBinary,
-            custom: None,
-        },
-        other => Gender {
-            value: GenderValue::Other,
-            custom: Some(other.into()),
-        },
-    }
-}
-
-fn split_name(raw: &str) -> (Option<String>, Option<String>, String) {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return (None, None, "Actor".into());
-    }
-    // Strip trailing marketplace headlines after separators like " — ", " - ", " | ", ": ".
-    let mut head = trimmed;
-    for sep in [" — ", " – ", " - ", " | ", ": "] {
-        if let Some((left, _)) = head.split_once(sep) {
-            head = left.trim();
-        }
-    }
-    let lower = head.to_lowercase();
-    let is_role_phrase = ["your ", "the ", "my ", "a ", "an "]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix));
-    if is_role_phrase {
-        let token = head
-            .split_once(' ')
-            .map(|(_, rest)| rest.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(head)
-            .to_string();
-        return (None, None, token);
-    }
-    let parts: Vec<&str> = head.split_whitespace().collect();
-    match parts.as_slice() {
-        [] => (None, None, "Actor".into()),
-        [first] => (Some((*first).into()), None, (*first).into()),
-        [first, rest @ ..] if rest.len() <= 2 => {
-            (Some((*first).into()), Some(rest.join(" ")), (*first).into())
-        }
-        _ => (None, None, head.into()),
-    }
 }
 
 fn parse_dialogue_examples(raw: &str) -> Vec<DialogueExample> {
@@ -481,64 +314,102 @@ pub fn import_tavern_json(
     let raw_notes = str_field(data, &["creator_notes"]);
     let raw_version = str_field(data, &["character_version"]);
 
-    let desc = rewrite_macros(&reflow_bullets(&raw_desc));
-    let mut warnings = Vec::new();
+    let (cleaned_raw_name, franchise_from_name) = clean_card_name(&raw_name);
+    let mut extracted = parse_description(&raw_desc);
+    let mut warnings = std::mem::take(&mut extracted.warnings);
 
-    let real_name = extract_labeled_value(&desc, &["Character Name", "Name"]);
-    let display_name = real_name
-        .as_deref()
-        .unwrap_or(if raw_name.trim().is_empty() {
-            "Unknown"
-        } else {
-            raw_name.trim()
-        })
-        .to_string();
-    let (given_name, family_name, reference_token) = split_name(&display_name);
-    let mut aliases = Vec::new();
-    if let Some(rn) = &real_name
-        && !raw_name.trim().is_empty()
-        && rn.to_lowercase() != raw_name.trim().to_lowercase()
-    {
-        aliases.push(raw_name.trim().into());
+    // Handle HTML storefront/bio pages stuffed into `personality` by Janitor-S V1 exports.
+    let mut note_parts: Vec<String> = Vec::new();
+    if !raw_notes.trim().is_empty() {
+        note_parts.push(fold_quotes(raw_notes.trim()));
     }
-
-    // Recover typed attributes from prose + optional bannered_mare extension.
-    let mut attrs = Attributes::default();
-    if let Some(age_str) = extract_labeled_value(&desc, &["Age"]) {
-        if let Ok(num) = age_str
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse::<u32>()
-        {
-            attrs.age = Some(Age {
-                value: Some(num),
-                descriptor: None,
-            });
-        } else {
-            attrs.age = Some(Age {
-                value: None,
-                descriptor: Some(age_str),
-            });
+    let (pers_facets, pers_text, pers_rules, pers_voice) = if raw_personality.trim().is_empty() {
+        (Vec::new(), None, Vec::new(), None)
+    } else if is_html_blob(&raw_personality) {
+        let plain = html_to_plain_text(&raw_personality);
+        if !plain.is_empty() {
+            note_parts.push(plain);
+            warnings.push(
+                "moved HTML profile bio from legacy 'personality' to provenance.notes".into(),
+            );
         }
-    } else if let Some(num) = extract_prose_age(&desc) {
-        attrs.age = Some(Age {
-            value: Some(num),
-            descriptor: None,
-        });
+        (Vec::new(), None, Vec::new(), None)
+    } else {
+        parse_personality_field(&raw_personality)
+    };
+    note_parts.extend(extracted.notes);
+
+    let mut personality = pers_facets;
+    if personality.is_empty() {
+        personality = extracted.personality_facets;
+    } else {
+        personality.extend(extracted.personality_facets);
     }
-    if let Some(species_str) = extract_labeled_value(&desc, &["Species", "Race"]) {
-        attrs.species = Some(Species {
-            value: species_str.clone(),
-            canonical: slugify(&species_str),
-        });
+    let personality_text = match (pers_text, extracted.personality_text) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if personality_text.is_some() && personality.is_empty() {
+        warnings.push("could not split personality into facets; stored in personality_text".into());
     }
-    if let Some(gender_str) = extract_labeled_value(&desc, &["Gender", "Sex"]) {
-        attrs.gender = Some(parse_gender_str(&gender_str));
+
+    let mut behavior_rules = extracted.behavior_rules;
+    behavior_rules.extend(pers_rules);
+
+    let voice_style = match (extracted.voice_style, pers_voice) {
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    // Prefer extracted real name when not an ensemble card and not a `{char}` placeholder.
+    let raw_is_headline =
+        cleaned_raw_name.contains("?!") || cleaned_raw_name.split_whitespace().count() > 5;
+    let display_name = if extracted.cast.len() >= 2 {
+        if cleaned_raw_name.is_empty() {
+            "Ensemble".into()
+        } else {
+            cleaned_raw_name.clone()
+        }
+    } else if raw_is_headline
+        && let Some(extracted_name) = extracted.display_name_override.as_deref()
+    {
+        extracted_name.to_string()
+    } else {
+        extracted
+            .display_name_override
+            .as_deref()
+            .unwrap_or(if cleaned_raw_name.is_empty() {
+                "Unknown"
+            } else {
+                &cleaned_raw_name
+            })
+            .to_string()
+    };
+    let (given_name, family_name, reference_token) = split_name(&display_name);
+
+    let mut aliases = extracted.aliases;
+    if !cleaned_raw_name.is_empty()
+        && cleaned_raw_name.to_lowercase() != display_name.to_lowercase()
+        && !aliases
+            .iter()
+            .any(|a| a.to_lowercase() == cleaned_raw_name.to_lowercase())
+    {
+        aliases.push(cleaned_raw_name.clone());
     }
-    if let Some(nat) = extract_labeled_value(&desc, &["Nationality", "Ethnicity"]) {
-        attrs.nationality = Some(nat);
-    }
+
+    // Do not misattribute one cast member's inferred attributes to an ensemble card.
+    let mut base_attrs = extracted.attributes;
+    let base_pronouns = if extracted.cast.len() >= 2 {
+        base_attrs.age = None;
+        base_attrs.gender = None;
+        None
+    } else {
+        extracted.pronouns
+    };
 
     let raw_tags: Vec<String> = data
         .get("tags")
@@ -547,35 +418,22 @@ pub fn import_tavern_json(
         .flatten()
         .filter_map(|v| v.as_str().map(String::from))
         .collect();
-    let routed = route_legacy_tags(&raw_tags, &attrs);
+    let mut routed = route_legacy_tags(&raw_tags, &base_attrs);
     warnings.extend(routed.warnings);
-    let mut attrs = routed.attributes;
-    if attrs.gender.is_none()
-        && let Some(inferred) = infer_gender_from_pronouns(&desc)
-    {
-        attrs.gender = Some(Gender {
-            value: inferred,
-            custom: None,
-        });
+    if routed.taxonomy.franchise.is_none() {
+        routed.taxonomy.franchise = franchise_from_name;
     }
+    let attrs = routed.attributes;
 
-    let pronouns = attrs.gender.as_ref().map(|g| match g.value {
-        GenderValue::Female => Pronouns::she_her(),
-        GenderValue::Male => Pronouns::he_him(),
-        GenderValue::NonBinary | GenderValue::Other => Pronouns::they_them(),
+    let pronouns = base_pronouns.or_else(|| {
+        attrs.gender.as_ref().map(|g| match g.value {
+            crate::model::GenderValue::Female => crate::model::Pronouns::she_her(),
+            crate::model::GenderValue::Male => crate::model::Pronouns::he_him(),
+            crate::model::GenderValue::NonBinary | crate::model::GenderValue::Other => {
+                crate::model::Pronouns::they_them()
+            }
+        })
     });
-
-    let (personality, personality_text) = if raw_personality.trim().is_empty() {
-        (Vec::new(), None)
-    } else if let Some(facets) = parse_personality_facets(&raw_personality) {
-        (facets, None)
-    } else {
-        warnings.push("could not split personality into facets; stored in personality_text".into());
-        (
-            Vec::new(),
-            Some(rewrite_macros(&reflow_bullets(&raw_personality))),
-        )
-    };
 
     let mut greetings = Vec::new();
     if !raw_greeting.trim().is_empty() {
@@ -603,9 +461,36 @@ pub fn import_tavern_json(
     }
     let default_greeting = greetings.first().map(|g| g.id.clone());
 
+    let mut depth_prompt = None;
     let mut extensions = BTreeMap::new();
     if let Some(exts) = data.get("extensions").and_then(Value::as_object) {
         for (k, v) in exts {
+            if k == "depth_prompt"
+                && let Some(dp) = v.as_object()
+                && let Some(text) = dp
+                    .get("prompt")
+                    .or_else(|| dp.get("text"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            {
+                let depth = dp.get("depth").and_then(Value::as_u64).unwrap_or(4) as u32;
+                let role = match dp
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("user") => MessageRole::User,
+                    Some("assistant") => MessageRole::Assistant,
+                    _ => MessageRole::System,
+                };
+                depth_prompt = Some(DepthPrompt {
+                    text: rewrite_macros(text),
+                    depth,
+                    role,
+                });
+                continue;
+            }
             let key = if k.contains('.') {
                 k.clone()
             } else {
@@ -615,11 +500,67 @@ pub fn import_tavern_json(
         }
     }
 
+    let scenario = match (
+        (!raw_scenario.trim().is_empty()).then(|| rewrite_macros(&raw_scenario)),
+        extracted.scenario,
+    ) {
+        (Some(a), Some(b)) if a.trim() != b.trim() => Some(format!("{a}\n\n{b}")),
+        (Some(a), _) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let system_prompt = match (
+        (!raw_system.trim().is_empty()).then(|| rewrite_macros(&raw_system)),
+        extracted.system_prompt,
+    ) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let post_history =
+        (!raw_post_history.trim().is_empty()).then(|| rewrite_macros(&raw_post_history));
+
+    // Keep description concise (de-duplicated); fall back if extraction emptied everything.
+    let final_description = if !extracted.residual_description.trim().is_empty() {
+        extracted.residual_description
+    } else if let Some(summary) = &extracted.appearance.summary {
+        summary.lines().next().unwrap_or(summary).to_string()
+    } else if !extracted.cast.is_empty() {
+        let names = extracted
+            .cast
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("Ensemble card featuring {names}.")
+    } else {
+        display_name.clone()
+    };
+
     let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let spec_hint = raw
         .get("spec")
         .and_then(Value::as_str)
         .unwrap_or("chara_card_v1");
+    let tool_hint = raw
+        .pointer("/metadata/tool")
+        .and_then(Value::as_object)
+        .and_then(|t| {
+            let name = t.get("name")?.as_str()?;
+            let ver = t.get("version").and_then(Value::as_str).unwrap_or("");
+            Some(if ver.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name} {ver}")
+            })
+        });
+    let authoring_tool = match tool_hint {
+        Some(t) => format!("mare convert (from {spec_hint} via {t})"),
+        None => format!("mare convert (from {spec_hint})"),
+    };
+    let notes = (!note_parts.is_empty()).then(|| note_parts.join("\n\n---\n\n"));
 
     let mut card = MareCard {
         schema: Some(CHARACTER_SCHEMA_URI.into()),
@@ -647,30 +588,44 @@ pub fn import_tavern_json(
             pronouns,
         },
         attributes: Some(attrs),
-        appearance: None,
+        appearance: (!appearance_is_empty(&extracted.appearance)).then_some(extracted.appearance),
         profile: Profile {
             tagline: None,
-            description: desc,
+            description: final_description,
             personality,
             personality_text,
-            backstory: None,
+            backstory: extracted.backstory,
+            likes: extracted.likes,
+            dislikes: extracted.dislikes,
+            goals: extracted.goals,
+            fears: extracted.fears,
+            flaws: extracted.flaws,
+            quirks: extracted.quirks,
+            abilities: extracted.abilities,
+            behavior_rules,
         },
-        voice: None,
-        scene: (!raw_scenario.trim().is_empty() || !greetings.is_empty()).then_some(Scene {
-            scenario: (!raw_scenario.trim().is_empty()).then(|| rewrite_macros(&raw_scenario)),
+        voice: (voice_style.is_some() || !extracted.voice_quirks.is_empty()).then_some(Voice {
+            style: voice_style,
+            quirks: extracted.voice_quirks,
+            verbosity: None,
+            accent: None,
+            tts: None,
+        }),
+        cast: extracted.cast,
+        scene: (scenario.is_some() || !greetings.is_empty()).then_some(Scene {
+            scenario,
             greetings,
             default_greeting,
         }),
         dialogue_examples: parse_dialogue_examples(&raw_examples),
-        prompt: (!raw_system.trim().is_empty() || !raw_post_history.trim().is_empty()).then_some(
-            PromptConfig {
-                system: (!raw_system.trim().is_empty()).then(|| rewrite_macros(&raw_system)),
-                post_history: (!raw_post_history.trim().is_empty())
-                    .then(|| rewrite_macros(&raw_post_history)),
+        prompt: (system_prompt.is_some() || post_history.is_some() || depth_prompt.is_some())
+            .then_some(PromptConfig {
+                system: system_prompt,
+                post_history,
+                depth_prompt,
                 template_dialect: Some(crate::template::SUPPORTED_DIALECT.into()),
                 wrap_user_as: None,
-            },
-        ),
+            }),
         lore: data.get("character_book").and_then(parse_character_book),
         assets: Vec::new(),
         taxonomy: Some(routed.taxonomy),
@@ -688,10 +643,10 @@ pub fn import_tavern_json(
             license: "LicenseRef-unknown".into(),
             license_url: None,
             source: source_label.map(|s| format!("imported:{s}")),
-            authoring_tool: Some(format!("mare convert (from {spec_hint})")),
+            authoring_tool: Some(authoring_tool),
             version: (!raw_version.trim().is_empty()).then(|| raw_version.trim().into()),
             based_on: None,
-            notes: (!raw_notes.trim().is_empty()).then(|| fold_quotes(&raw_notes)),
+            notes,
         },
         i18n: BTreeMap::new(),
         extensions,

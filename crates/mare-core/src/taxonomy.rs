@@ -60,6 +60,7 @@ pub fn canonicalize_synonym(slug: &str) -> &str {
         "sol" => "slice-of-life",
         "can-be-wholesome" => "wholesome",
         "can-be-sexy" => "sexy",
+        "skyrim" => "elder-scrolls",
         _ => slug,
     }
 }
@@ -90,6 +91,10 @@ fn route_genre(slug: &str) -> bool {
         "romance"
             | "slice-of-life"
             | "fantasy"
+            | "urban-fantasy"
+            | "dark-fantasy"
+            | "reverse-isekai"
+            | "isekai"
             | "sci-fi"
             | "horror"
             | "mystery"
@@ -101,17 +106,27 @@ fn route_genre(slug: &str) -> bool {
     )
 }
 
+fn route_theme(slug: &str) -> bool {
+    matches!(
+        slug,
+        "slow-burn" | "enemies-to-lovers" | "friends-to-lovers" | "wholesome" | "power-imbalance"
+    )
+}
+
 fn route_maturity(slug: &str) -> Option<Maturity> {
     match slug {
         "sfw" => Some(Maturity::Everyone),
-        "mature" | "sexy" | "spicy" | "sfw-nsfw" => Some(Maturity::Mature),
+        "mature" | "adult" | "18" | "sexy" | "spicy" | "sfw-nsfw" => Some(Maturity::Mature),
         "nsfw" | "explicit" | "smut" | "erotica" => Some(Maturity::Explicit),
         _ => None,
     }
 }
 
 fn route_franchise(slug: &str) -> bool {
-    matches!(slug, "elder-scrolls")
+    matches!(
+        slug,
+        "elder-scrolls" | "overwatch" | "genshin-impact" | "honkai-star-rail" | "atlas-shrugged"
+    )
 }
 
 fn route_warning(slug: &str) -> Option<&'static str> {
@@ -165,6 +180,11 @@ fn is_meta_noise(slug: &str) -> bool {
             | "pov"
             | "multiple-greetings"
             | "multiple-scenarios"
+            | "sillytavern"
+            | "janitorai"
+            | "chub"
+            | "aicc"
+            | "card-forge"
     )
 }
 
@@ -173,14 +193,21 @@ fn is_relationship(slug: &str) -> bool {
         slug,
         "cousin"
             | "sister"
+            | "older-sister"
+            | "younger-sister"
             | "stepsister"
             | "brother"
+            | "older-brother"
+            | "younger-brother"
             | "stepbrother"
             | "roommate"
+            | "roommates"
             | "friend"
+            | "best-friend"
             | "rival"
             | "mentor"
             | "spouse"
+            | "neighbor"
     )
 }
 
@@ -213,6 +240,7 @@ pub fn route_legacy_tags(raw_tags: &[String], existing_attrs: &Attributes) -> Ro
     };
     let mut seen_tags = HashSet::new();
     let mut seen_genres = HashSet::new();
+    let mut seen_themes = HashSet::new();
     let mut seen_warnings = HashSet::new();
 
     for raw in raw_tags {
@@ -226,6 +254,7 @@ pub fn route_legacy_tags(raw_tags: &[String], existing_attrs: &Attributes) -> Ro
                 &mut routed,
                 &mut seen_tags,
                 &mut seen_genres,
+                &mut seen_themes,
                 &mut seen_warnings,
             );
         }
@@ -239,6 +268,7 @@ fn route_single_tag(
     routed: &mut RoutedTags,
     seen_tags: &mut HashSet<String>,
     seen_genres: &mut HashSet<String>,
+    seen_themes: &mut HashSet<String>,
     seen_warnings: &mut HashSet<String>,
 ) {
     if is_meta_noise(slug) {
@@ -267,6 +297,10 @@ fn route_single_tag(
         push_unique(&mut routed.taxonomy.genres, seen_genres, slug.into());
         return;
     }
+    if route_theme(slug) {
+        push_unique(&mut routed.taxonomy.themes, seen_themes, slug.into());
+        return;
+    }
     if let Some(gender) = route_gender(slug) {
         if routed.attributes.gender.is_none() {
             routed.attributes.gender = Some(Gender {
@@ -290,6 +324,7 @@ fn route_single_tag(
             routed.attributes.age = Some(Age {
                 value: None,
                 descriptor: Some(slug.into()),
+                apparent: None,
             });
         }
         return;
@@ -370,10 +405,8 @@ mod tests {
             routed.attributes.relationship_to_user.as_deref(),
             Some("cousin")
         );
-        assert_eq!(
-            routed.taxonomy.tags,
-            vec!["wholesome", "cute", "love", "oc", "shy"]
-        );
+        assert_eq!(routed.taxonomy.themes, vec!["wholesome"]);
+        assert_eq!(routed.taxonomy.tags, vec!["cute", "love", "oc", "shy"]);
         assert!(
             routed
                 .warnings

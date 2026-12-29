@@ -29,4 +29,7 @@ pub enum MareError {
 
     #[error("TavernCard error: {0}")]
     TavernCard(String),
+
+    #[error("AICC bundle error: {0}")]
+    Aicc(String),
 }

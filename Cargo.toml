@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/mare-core",
+    "crates/mare-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+repository = "https://github.com/delfianto/mare-toolkit"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = "warn"
+
+# Fast dev iteration: skip heavy debuginfo (keep file:line for backtraces),
+# leave debuginfo unpacked to skip linker merging, and compile dependencies
+# once with optimizations while workspace crates stay at opt-level = 0.
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

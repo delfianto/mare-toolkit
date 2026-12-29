@@ -17,6 +17,7 @@ use mare_core::compile::{CompileOptions, compile_card_dir};
 use mare_core::container::{
     extract_image_avif, pack_card_into_avif, unpack_avif, verify_asset_hashes,
 };
+use mare_core::inspect::{inspect_bytes, inspect_dir};
 use mare_core::integrity::{
     canonical_bytes, compute_card_hash, generate_keypair, sign_card, stamp_hash, verify_hash,
     verify_signature,
@@ -47,6 +48,16 @@ enum Command {
         #[arg(long)]
         strict: bool,
         /// Emit diagnostics as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deep read-only analysis of a MARE .avif, raw card folder, YAML/JSON, ST PNG/JSON, or .aicc bundle.
+    Inspect {
+        path: PathBuf,
+        /// Optional Ed25519 public key file or base64url string for signature verification.
+        #[arg(long)]
+        key: Option<String>,
+        /// Emit the full inspection report as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -240,6 +251,78 @@ fn read_key_arg(key: &str) -> Result<String> {
     } else {
         Ok(key.trim().to_string())
     }
+}
+
+fn cmd_inspect(path: &Path, key: Option<&str>, as_json: bool) -> Result<ExitCode> {
+    let key_str = match key {
+        Some(k) => Some(read_key_arg(k)?),
+        None => None,
+    };
+    let report = if is_card_dir(path) {
+        inspect_dir(path, key_str.as_deref())?
+    } else {
+        let raw = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+        let label = path.file_name().and_then(|s| s.to_str());
+        inspect_bytes(&raw, label, key_str.as_deref())?
+    };
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("source: {} ({})", report.source_kind, report.detected_spec);
+        if let Some(label) = &report.source_label {
+            println!("label:  {label}");
+        }
+        println!(
+            "name:   {} (token: {})",
+            report.fields.display_name, report.fields.reference_token
+        );
+        println!("bytes:  {}", report.raw_bytes);
+        if let Some(c) = &report.container {
+            if let (Some(raw_sz), Some(comp_sz)) = (c.card_json_bytes, c.card_compressed_bytes) {
+                let ratio = c.compression_ratio.unwrap_or(0.0) * 100.0;
+                println!("payload: {raw_sz} B -> {comp_sz} B ({ratio:.1}%)");
+            }
+            println!(
+                "assets: {} image(s), {} item(s), {} file(s), {} PNG chunk(s)",
+                c.image_count,
+                c.items.len(),
+                c.files.len(),
+                c.png_chunks.len()
+            );
+        }
+        println!(
+            "integrity: hash={:?}, sig={:?}, assets={:?}",
+            report.integrity.hash_valid,
+            report.integrity.signature_valid,
+            report.integrity.assets_valid
+        );
+        println!(
+            "lint:   {} error(s), {} warning(s)",
+            report.lint.error_count, report.lint.warning_count
+        );
+        println!(
+            "fields: facets={}, rules={}, cast={}, greetings={}, examples={} ({} turns), lore={}, tags={}",
+            report.fields.personality_facet_count,
+            report.fields.behavior_rule_count,
+            report.fields.cast_count,
+            report.fields.greeting_count,
+            report.fields.dialogue_example_count,
+            report.fields.dialogue_turn_count,
+            report.fields.lore_entry_count,
+            report.fields.tag_count
+        );
+        println!(
+            "tokens: ~{} permanent / ~{} total",
+            report.tokens.total_permanent, report.tokens.total_all
+        );
+        if !report.conversion_warnings.is_empty() {
+            for w in &report.conversion_warnings {
+                println!("conv-warning: {w}");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_lint(path: &Path, strict: bool, as_json: bool) -> Result<ExitCode> {
@@ -678,6 +761,7 @@ fn run() -> Result<ExitCode> {
     let cli = Cli::parse();
     match cli.command {
         Command::Lint { path, strict, json } => cmd_lint(&path, strict, json),
+        Command::Inspect { path, key, json } => cmd_inspect(&path, key.as_deref(), json),
         Command::Fmt {
             path,
             pretty,

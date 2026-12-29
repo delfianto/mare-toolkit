@@ -1221,6 +1221,20 @@ pub fn unpack_avif(avif_bytes: &[u8]) -> Result<UnpackedAvif, MareError> {
     })
 }
 
+pub(crate) type ItemDimensions = (Option<u32>, Option<u32>);
+
+/// Return `(width, height)` for every item that has an `ispe` property box.
+pub(crate) fn item_dimensions_map(
+    avif_bytes: &[u8],
+) -> Result<BTreeMap<u32, ItemDimensions>, MareError> {
+    let (_, _, meta) = parse_avif_file(avif_bytes)?;
+    let mut dims = BTreeMap::new();
+    for item in &meta.items {
+        dims.insert(item.id, item_dimensions(&meta, item.id));
+    }
+    Ok(dims)
+}
+
 /// Verify any `assets[]` entries whose `path` is `#item=N` and carry a `hash`.
 pub fn verify_asset_hashes(unpacked: &UnpackedAvif, card_value: &Value) -> Result<(), MareError> {
     let Some(assets) = card_value.get("assets").and_then(Value::as_array) else {

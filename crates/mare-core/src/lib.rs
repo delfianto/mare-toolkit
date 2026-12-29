@@ -7,6 +7,7 @@ mod compat_parse;
 pub mod compile;
 pub mod container;
 pub mod error;
+pub mod inspect;
 pub mod integrity;
 pub mod lint;
 pub mod model;

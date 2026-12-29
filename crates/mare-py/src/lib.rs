@@ -17,9 +17,14 @@ use mare_core::container::{
     unpack_avif as core_unpack_avif,
     verify_asset_hashes,
 };
+use mare_core::inspect::{
+    inspect_bytes as core_inspect_bytes,
+    inspect_dir as core_inspect_dir,
+};
 use mare_core::integrity::{verify_hash, verify_signature};
 use mare_core::lint::lint_value;
 use mare_core::template::{RenderContext, render};
+use mare_core::yaml::to_mare_yaml;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
@@ -273,6 +278,38 @@ fn export_avif_to_tavern_png<'py>(
     Ok(PyBytes::new(py, &out))
 }
 
+#[pyfunction]
+#[pyo3(signature = (data, *, source_label = None, public_key = None))]
+fn inspect_bytes<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    source_label: Option<&str>,
+    public_key: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let report = core_inspect_bytes(data, source_label, public_key).map_err(to_py_err)?;
+    let val = serde_json::to_value(&report).map_err(to_py_err)?;
+    json_to_py(py, &val)
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, *, public_key = None))]
+fn inspect_dir<'py>(
+    py: Python<'py>,
+    path: &str,
+    public_key: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let report = core_inspect_dir(Path::new(path), public_key).map_err(to_py_err)?;
+    let val = serde_json::to_value(&report).map_err(to_py_err)?;
+    json_to_py(py, &val)
+}
+
+#[pyfunction]
+fn format_card_yaml(card_json: &Bound<'_, PyAny>) -> PyResult<String> {
+    let bytes = parse_bytes_or_str(card_json)?;
+    let val: Value = serde_json::from_slice(&bytes).map_err(to_py_err)?;
+    Ok(to_mare_yaml(&val))
+}
+
 #[pymodule(name = "mare_core")]
 fn mare_core_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(unpack_avif, m)?)?;
@@ -289,5 +326,8 @@ fn mare_core_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(export_tavern_png, m)?)?;
     m.add_function(wrap_pyfunction!(export_avif_to_tavern_json, m)?)?;
     m.add_function(wrap_pyfunction!(export_avif_to_tavern_png, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(inspect_dir, m)?)?;
+    m.add_function(wrap_pyfunction!(format_card_yaml, m)?)?;
     Ok(())
 }

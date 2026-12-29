@@ -39,7 +39,7 @@ uvx maturin build --release --manifest-path crates/mare-py/Cargo.toml --out dist
 PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 uvx maturin build --release --manifest-path crates/mare-py/Cargo.toml --out dist
 ```
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml` to publish both the stripped Linux x86_64 `mare` binary and the `mare_core` wheel to GitHub Releases.
+Pushing a `v*` tag triggers `.github/workflows/release.yml` to publish stripped `mare` CLI binaries (`mare-linux-x86_64`, `mare-linux-arm64`, `mare-macos-arm64`, `mare-macos-x86_64`, `mare-windows-x86_64.exe`) and matching `mare_core` `abi3` wheels for all five targets to GitHub Releases.
 
 ## CLI commands
 

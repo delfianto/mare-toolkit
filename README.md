@@ -5,29 +5,47 @@ Standalone Rust toolkit for **MARE** (*Modular Actor & Roleplay Entity*), a draf
 ## Workspace layout
 
 - `spec/schema/1.0/` — modular draft 2020-12 JSON Schemas (vendored offline into `mare-core`).
-- `crates/mare-core` — core library (`model`, `schema`, `lint`, `taxonomy`, `integrity`, `yaml`, `container`, `template`, `compat`).
+- `crates/mare-core` — core library (`model`, `schema`, `lint`, `taxonomy`, `integrity`, `yaml`, `container`, `bundle`, `template`, `compat`, `aicc`).
 - `crates/mare-cli` — `mare` command-line executable.
 - `docs/` — working draft design dossier (moved from `the-bannered-mare/notes/`).
 
 Planned bindings once `mare-core` stabilizes: `crates/mare-py` (PyO3 wheel for Python consumers such as The Bannered Mare) and `crates/mare-wasm` (browser/JS consumers).
 
+## Install
+
+The release profile builds a stripped binary with no debug symbols (`opt-level = 3`, `debug = false`, `lto = "thin"`, `panic = "abort"`, `strip = true`).
+
+```bash
+just install                 # builds release and installs to ~/.local/bin/mare
+just install prefix=/usr     # override install prefix (e.g. for Arch packaging)
+just uninstall               # removes ~/.local/bin/mare
+```
+
+Or directly with Cargo:
+
+```bash
+cargo install --path crates/mare-cli --root ~/.local --locked --force
+```
+
 ## CLI commands
 
-Authoring sources default to YAML 1.2 (`*.mare.yaml`) with `|-` literal block scalars, while hashing, signing, and `.avif` container payloads remain canonical RFC 8785 (JCS) JSON. All commands accept `.mare.yaml`, `.mare.json`, and `.avif` transparently.
+Authoring sources default to YAML 1.2 (`*.mare.yaml`) or folderized card directories (`card.yaml` + split part YAMLs + loose `avatar.avif` / `01.avif`, ...), while hashing, signing, and `.avif` container payloads remain canonical RFC 8785 (JCS) JSON. All commands accept `.mare.yaml`, `.mare.json`, `.avif`, and card folders transparently.
 
 ```bash
 mare schema [--part character]                       # list or print vendored 1.0 schemas
 mare convert card.png -o card.mare.yaml              # TavernCard V1/V2/V3 -> MARE 1.0 YAML
+mare convert card.png -o card_dir/ --dir             # TavernCard -> folderized MARE directory
+mare convert bundle.aicc -o card_dir/ --dir --extract-assets # AICC ZIP bundle -> MARE directory
 mare convert card.mare.yaml -o card.png --image a.png # MARE -> clean TavernCard V2 PNG
-mare lint card.mare.yaml [--strict] [--json]         # JSON Schema + semantic lint (also .json/.avif)
-mare fmt card.mare.yaml [--check]                    # format YAML with |- block scalars (JSON: JCS/--pretty)
-mare hash card.mare.yaml [--write]                   # compute/stamp integrity.hash
+mare lint <path-or-dir> [--strict] [--json]          # JSON Schema + semantic lint (also .json/.avif/dir)
+mare fmt <path-or-dir> [--check]                     # format YAML with |- block scalars (JSON: JCS/--pretty)
+mare hash <path-or-dir> [--write]                    # compute/stamp integrity.hash
 mare keygen [--secret-out key.b64]                   # generate Ed25519 keypair (base64url)
-mare sign card.mare.yaml --key key.b64               # stamp hash + Ed25519 signature
-mare verify card.mare.yaml [--key pub.b64]           # verify hash, signature, and AVIF asset hashes
-mare pack card.mare.yaml --image a.avif -o out.avif  # embed zstd(JCS(card)) without re-encoding pixels
+mare sign <path-or-dir> --key key.b64                # stamp hash + Ed25519 signature
+mare verify <path-or-dir> [--key pub.b64]            # verify hash, signature, and asset hashes
+mare pack <path-or-dir> [--image a.avif] -o out.avif # embed zstd(JCS(card)) without re-encoding pixels (defaults to <dir>/avatar.avif)
 mare unpack out.avif -o out_dir/ [--json]            # extract card.mare.yaml (or .json) + container items
-mare render card.mare.yaml --text "Hi {char}"        # render mare-tmpl@1 templates
+mare render <path-or-dir> --text "Hi {char}"         # render mare-tmpl@1 templates
 ```
 
 Note: `mare pack` intentionally leaves AV1 pixel encoding decoupled — encode portraits to `.avif` first (e.g., with `avifenc` or `ffmpeg`), and metadata edits/repacks never touch image bytes.

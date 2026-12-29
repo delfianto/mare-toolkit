@@ -86,7 +86,7 @@ jobs:
         with:
           toolchain: "1.101.0"
       - if: runner.os != 'Linux'
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - uses: PyO3/maturin-action@v1

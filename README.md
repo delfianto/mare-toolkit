@@ -7,9 +7,10 @@ Standalone Rust toolkit for **MARE** (*Modular Actor & Roleplay Entity*), a draf
 - `spec/schema/1.0/` — modular draft 2020-12 JSON Schemas (vendored offline into `mare-core`).
 - `crates/mare-core` — core library (`model`, `schema`, `lint`, `taxonomy`, `integrity`, `yaml`, `container`, `bundle`, `compile`, `template`, `compat`, `aicc`).
 - `crates/mare-cli` — `mare` command-line executable.
+- `crates/mare-py` — PyO3 (`abi3-py310`) Python wheel exposing `mare_core` with `.pyi` type stubs.
 - `docs/` — working draft design dossier (moved from `the-bannered-mare/notes/`).
 
-Planned bindings once `mare-core` stabilizes: `crates/mare-py` (PyO3 wheel for Python consumers such as The Bannered Mare) and `crates/mare-wasm` (browser/JS consumers).
+Planned bindings once `mare-core` stabilizes: `crates/mare-wasm` (browser/JS consumers).
 
 ## Install
 
@@ -26,6 +27,19 @@ Or directly with Cargo:
 ```bash
 cargo install --path crates/mare-cli --root ~/.local --locked --force
 ```
+
+## Python bindings (`mare-core`)
+
+`crates/mare-py` builds an `abi3` Python wheel (Python 3.10+) exposing `unpack_avif`, `extract_item_bytes`, `extract_image_avif`, `verify_avif`, `lint_card`, `compile_dir`, `render_template`, `import_tavern_png`, `import_tavern_json`, `import_aicc_bundle`, and SillyTavern V2/V3 export helpers (`export_tavern_json`, `export_tavern_png`, `export_avif_to_tavern_json`, `export_avif_to_tavern_png`).
+
+```bash
+# Build locally
+uvx maturin build --release --manifest-path crates/mare-py/Cargo.toml --out dist
+# On Python 3.15+ until PyO3 bumps its abi3 ceiling:
+PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 uvx maturin build --release --manifest-path crates/mare-py/Cargo.toml --out dist
+```
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml` to publish both the stripped Linux x86_64 `mare` binary and the `mare_core` wheel to GitHub Releases.
 
 ## CLI commands
 

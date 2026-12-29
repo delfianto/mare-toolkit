@@ -4,6 +4,9 @@ members = [
     "crates/mare-core",
     "crates/mare-cli",
 ]
+exclude = [
+    "crates/mare-py",
+]
 
 [workspace.package]
 version = "0.1.0"

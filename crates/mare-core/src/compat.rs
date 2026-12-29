@@ -677,24 +677,203 @@ pub fn import_tavern_png(
 fn revert_macros(input: &str) -> String {
     input
         .replace("{char.reference_token}", "{{char}}")
+        .replace("{char.display_name}", "{{char}}")
         .replace("{char}", "{{char}}")
         .replace("{user.reference_token}", "{{user}}")
+        .replace("{user.display_name}", "{{user}}")
+        .replace("{user.pronoun.subject}", "{{sub}}")
+        .replace("{user.pronoun.object}", "{{obj}}")
+        .replace("{user.pronoun.possessive_det}", "{{poss}}")
         .replace("{user}", "{{user}}")
 }
 
-/// Export a MARE card down to a clean TavernCard V2 JSON document.
-/// Uses `identity.reference_token` as `name` so the model never gets a title headline.
-pub fn export_tavern_json(card: &MareCard) -> Value {
-    let personality = if !card.profile.personality.is_empty() {
-        card.profile
-            .personality
+fn push_section(sections: &mut Vec<String>, heading: &str, body: String) {
+    let trimmed = body.trim();
+    if !trimmed.is_empty() {
+        sections.push(format!("### {heading}\n{trimmed}"));
+    }
+}
+
+fn build_tavern_description(card: &MareCard) -> String {
+    let mut sections = Vec::new();
+    let base = revert_macros(&card.profile.description);
+    if !base.trim().is_empty() {
+        sections.push(base.trim().to_string());
+    }
+
+    let mut details = Vec::new();
+    if let Some(attrs) = &card.attributes {
+        if let Some(age) = &attrs.age {
+            match (&age.value, &age.descriptor) {
+                (Some(v), Some(d)) if !d.is_empty() => details.push(format!("- Age: {d}")),
+                (Some(v), _) => details.push(format!("- Age: {v}")),
+                (None, Some(d)) if !d.is_empty() => details.push(format!("- Age: {d}")),
+                _ => {}
+            }
+            if let Some(app) = &age.apparent {
+                details.push(format!("- Apparent Age: {app}"));
+            }
+        }
+        if let Some(sp) = &attrs.species {
+            details.push(format!("- Species: {}", sp.value));
+        }
+        if let Some(g) = &attrs.gender {
+            let label = g.custom.as_deref().unwrap_or(match g.value {
+                crate::model::GenderValue::Female => "Female",
+                crate::model::GenderValue::Male => "Male",
+                crate::model::GenderValue::NonBinary => "Non-binary",
+                crate::model::GenderValue::Other => "Other",
+            });
+            details.push(format!("- Gender: {label}"));
+        }
+        if !attrs.occupation.is_empty() {
+            details.push(format!("- Occupation: {}", attrs.occupation.join(", ")));
+        }
+        if let Some(nat) = &attrs.nationality {
+            details.push(format!("- Nationality: {nat}"));
+        }
+        if let Some(ori) = &attrs.orientation {
+            details.push(format!("- Orientation: {ori}"));
+        }
+    }
+    if !details.is_empty() {
+        push_section(&mut sections, "Details", details.join("\n"));
+    }
+
+    if let Some(app) = &card.appearance {
+        let mut lines = Vec::new();
+        if let Some(s) = &app.summary {
+            lines.push(revert_macros(s));
+        }
+        if let Some(cm) = app.height_cm {
+            lines.push(format!("- Height: {cm} cm"));
+        }
+        if let Some(b) = &app.build {
+            lines.push(format!("- Build: {b}"));
+        }
+        if let Some(h) = &app.hair {
+            let parts: Vec<&str> = [h.color.as_deref(), h.length.as_deref(), h.style.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect();
+            if !parts.is_empty() {
+                lines.push(format!("- Hair: {}", parts.join(", ")));
+            }
+        }
+        if let Some(e) = &app.eyes
+            && let Some(c) = &e.color
+        {
+            lines.push(format!("- Eyes: {c}"));
+        }
+        if let Some(f) = &app.face {
+            lines.push(format!("- Face: {f}"));
+        }
+        if let Some(sc) = &app.scent {
+            lines.push(format!("- Scent: {sc}"));
+        }
+        if let Some(an) = &app.anatomy {
+            lines.push(format!("- Anatomy: {an}"));
+        }
+        if let Some(w) = &app.wardrobe_default {
+            lines.push(format!("- Attire: {}", revert_macros(w)));
+        }
+        if !lines.is_empty() {
+            push_section(&mut sections, "Appearance", lines.join("\n"));
+        }
+    }
+
+    if let Some(bs) = &card.profile.backstory {
+        push_section(&mut sections, "Backstory", revert_macros(bs));
+    }
+
+    let mut extras = Vec::new();
+    for (label, list) in [
+        ("Likes", &card.profile.likes),
+        ("Dislikes", &card.profile.dislikes),
+        ("Goals", &card.profile.goals),
+        ("Fears", &card.profile.fears),
+        ("Flaws", &card.profile.flaws),
+        ("Quirks", &card.profile.quirks),
+        ("Abilities", &card.profile.abilities),
+    ] {
+        if !list.is_empty() {
+            extras.push(format!("- {label}: {}", revert_macros(&list.join("; "))));
+        }
+    }
+    if !extras.is_empty() {
+        push_section(&mut sections, "Traits & Background", extras.join("\n"));
+    }
+
+    if let Some(voice) = &card.voice {
+        let mut vlines = Vec::new();
+        if let Some(s) = &voice.style {
+            vlines.push(revert_macros(s));
+        }
+        if !voice.quirks.is_empty() {
+            vlines.push(format!("- Quirks: {}", voice.quirks.join("; ")));
+        }
+        if !vlines.is_empty() {
+            push_section(&mut sections, "Voice", vlines.join("\n"));
+        }
+    }
+
+    if !card.cast.is_empty() {
+        let mut clines = Vec::new();
+        for member in &card.cast {
+            let mut header = format!("**{}**", member.name);
+            if let Some(age) = &member.age
+                && let Some(v) = age.value
+            {
+                header.push_str(&format!(" ({v})"));
+            }
+            clines.push(header);
+            if let Some(role) = &member.role {
+                clines.push(format!("- Role: {role}"));
+            }
+            if let Some(app) = &member.appearance {
+                clines.push(format!("- Appearance: {}", revert_macros(app)));
+            }
+            if let Some(pers) = &member.personality {
+                clines.push(format!("- Personality: {}", revert_macros(pers)));
+            }
+            if let Some(bs) = &member.backstory {
+                clines.push(format!("- Backstory: {}", revert_macros(bs)));
+            }
+        }
+        push_section(&mut sections, "Cast", clines.join("\n"));
+    }
+
+    sections.join("\n\n")
+}
+
+fn build_tavern_data(card: &MareCard) -> Value {
+    let mut pers_parts = Vec::new();
+    if !card.profile.personality.is_empty() {
+        pers_parts.push(
+            card.profile
+                .personality
+                .iter()
+                .map(|p| format!("- {}: {}", p.trait_name, p.detail))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    } else if let Some(pt) = &card.profile.personality_text {
+        pers_parts.push(pt.clone());
+    }
+    if !card.profile.behavior_rules.is_empty() {
+        let lines = card
+            .profile
+            .behavior_rules
             .iter()
-            .map(|p| format!("- {}: {}", p.trait_name, p.detail))
+            .map(|r| match &r.trigger {
+                Some(t) => format!("- Trigger: {t} -> Response: {}", r.rule),
+                None => format!("- {}", r.rule),
+            })
             .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        card.profile.personality_text.clone().unwrap_or_default()
-    };
+            .join("\n");
+        pers_parts.push(format!("Behavior rules:\n{lines}"));
+    }
+    let personality = pers_parts.join("\n\n");
 
     let (first_mes, alternate_greetings) = match &card.scene {
         Some(scene) if !scene.greetings.is_empty() => {
@@ -737,22 +916,64 @@ pub fn export_tavern_json(card: &MareCard) -> Value {
         .collect::<Vec<_>>()
         .join("\n");
 
-    let tags = card
+    let mut tags: Vec<String> = card
         .taxonomy
         .as_ref()
         .map(|t| {
-            t.tags
+            let mut out: Vec<String> = t
+                .tags
                 .iter()
                 .chain(t.genres.iter())
                 .chain(t.themes.iter())
                 .cloned()
-                .collect::<Vec<_>>()
+                .collect();
+            if let Some(fr) = &t.franchise {
+                out.push(fr.clone());
+            }
+            if let Some(lang) = &t.language {
+                out.push(lang.clone());
+            }
+            out
         })
         .unwrap_or_default();
+    if let Some(rating) = &card.content_rating {
+        match rating.maturity {
+            crate::model::Maturity::Mature => tags.push("mature".into()),
+            crate::model::Maturity::Explicit => tags.push("nsfw".into()),
+            _ => {}
+        }
+        for w in &rating.warnings {
+            if !tags.contains(w) {
+                tags.push(w.clone());
+            }
+        }
+    }
+
+    // Export extensions cleanly under SillyTavern's un-prefixed keys where applicable.
+    let mut extensions = Map::new();
+    for (k, v) in &card.extensions {
+        let out_key = k.strip_prefix("com.sillytavern.").unwrap_or(k).to_string();
+        extensions.insert(out_key, v.clone());
+    }
+    if let Some(dp) = card.prompt.as_ref().and_then(|p| p.depth_prompt.as_ref()) {
+        let role = match dp.role {
+            MessageRole::User => "user",
+            MessageRole::Assistant => "assistant",
+            MessageRole::System => "system",
+        };
+        extensions.insert(
+            "depth_prompt".into(),
+            json!({
+                "prompt": revert_macros(&dp.text),
+                "depth": dp.depth,
+                "role": role,
+            }),
+        );
+    }
 
     let mut data = json!({
         "name": card.identity.reference_token,
-        "description": revert_macros(&card.profile.description),
+        "description": build_tavern_description(card),
         "personality": revert_macros(&personality),
         "scenario": card.scene.as_ref().and_then(|s| s.scenario.as_deref()).map(revert_macros).unwrap_or_default(),
         "first_mes": first_mes,
@@ -764,7 +985,7 @@ pub fn export_tavern_json(card: &MareCard) -> Value {
         "tags": tags,
         "creator": card.provenance.creator.name,
         "character_version": card.provenance.version.clone().unwrap_or_default(),
-        "extensions": card.extensions,
+        "extensions": extensions,
     });
 
     if let Some(lore) = &card.lore {
@@ -790,16 +1011,37 @@ pub fn export_tavern_json(card: &MareCard) -> Value {
         });
     }
 
+    data
+}
+
+/// Export a MARE card down to a clean TavernCard V2 JSON document (`chara_card_v2`).
+/// Uses `identity.reference_token` as `name` so the model never gets a title headline.
+pub fn export_tavern_json(card: &MareCard) -> Value {
     json!({
         "spec": "chara_card_v2",
         "spec_version": "2.0",
+        "data": build_tavern_data(card),
+    })
+}
+
+/// Export a MARE card down to a SillyTavern Character Card V3 JSON document (`chara_card_v3`).
+pub fn export_tavern_v3_json(card: &MareCard) -> Value {
+    let mut data = build_tavern_data(card);
+    if let Some(nick) = &card.identity.nickname {
+        data["nickname"] = json!(nick);
+    }
+    data["group_only_greetings"] = json!([]);
+    json!({
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
         "data": data,
     })
 }
 
-/// Export a MARE card into a TavernCard V2 PNG by embedding base64 JSON in `tEXt` (`chara`).
+/// Export a MARE card into a TavernCard PNG embedding both `chara` (V2) and `ccv3` (V3) chunks.
 pub fn export_tavern_png(card: &MareCard, png_bytes: &[u8]) -> Result<Vec<u8>, MareError> {
-    let payload = serde_json::to_vec(&export_tavern_json(card))?;
-    let encoded = BASE64_STD.encode(payload);
-    write_png_text_chunk(png_bytes, "chara", &encoded)
+    let v2_encoded = BASE64_STD.encode(serde_json::to_vec(&export_tavern_json(card))?);
+    let v3_encoded = BASE64_STD.encode(serde_json::to_vec(&export_tavern_v3_json(card))?);
+    let with_v2 = write_png_text_chunk(png_bytes, "chara", &v2_encoded)?;
+    write_png_text_chunk(&with_v2, "ccv3", &v3_encoded)
 }

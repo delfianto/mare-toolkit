@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.8,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "mare-core"
+version = "0.1.0"
+description = "Python bindings for MARE (Modular Actor & Roleplay Entity) character cards"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+
+[tool.maturin]
+module-name = "mare_core"
+bindings = "pyo3"
+features = ["pyo3/extension-module"]

@@ -135,4 +135,71 @@ mod tests {
         );
         assert!(render("{char.nonexistent}", &ctx).is_err());
     }
+
+    #[test]
+    fn extracts_plist_prose_age_pronouns_and_cleans_headline_names() {
+        let plist = crate::compat::import_tavern_json(
+            &json!({
+                "spec": "chara_card_v2",
+                "data": {
+                    "name": "Mina",
+                    "description": "[{{char}} name(Mina Eun-Hee);\n{{char}} sex(Female);\n{{char}} race(Human);\n{{char}} age(25);]",
+                    "tags": ["any-pov", "sfw-nsfw", "multiple-greetings"]
+                }
+            }),
+            None,
+        )
+        .unwrap()
+        .card;
+        assert_eq!(plist.identity.display_name, "Mina Eun-Hee");
+        assert_eq!(plist.identity.reference_token, "Mina");
+        assert_eq!(
+            plist
+                .attributes
+                .as_ref()
+                .unwrap()
+                .age
+                .as_ref()
+                .unwrap()
+                .value,
+            Some(25)
+        );
+        assert_eq!(plist.taxonomy.as_ref().unwrap().tags, Vec::<String>::new());
+
+        let teacher = crate::compat::import_tavern_json(
+            &json!({
+                "name": "Your Young Homeroom Teacher",
+                "description": "She is a 24 year old woman. She watches the class closely."
+            }),
+            None,
+        )
+        .unwrap()
+        .card;
+        assert_eq!(teacher.identity.given_name, None);
+        assert_eq!(teacher.identity.family_name, None);
+        assert_eq!(teacher.identity.reference_token, "Young Homeroom Teacher");
+        assert_eq!(
+            teacher
+                .attributes
+                .as_ref()
+                .unwrap()
+                .age
+                .as_ref()
+                .unwrap()
+                .value,
+            Some(24)
+        );
+
+        let stepsis = crate::compat::import_tavern_json(
+            &json!({
+                "name": "Mina — Your Mean Headline That Should Not Be A Family Name",
+                "description": "A teasing character."
+            }),
+            None,
+        )
+        .unwrap()
+        .card;
+        assert_eq!(stepsis.identity.reference_token, "Mina");
+        assert_eq!(stepsis.identity.family_name, None);
+    }
 }

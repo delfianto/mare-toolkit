@@ -196,12 +196,54 @@ fn extract_labeled_value(prose: &str, labels: &[&str]) -> Option<String> {
         labels.join("|")
     );
     let re = Regex::new(&pattern).ok()?;
+    if let Some(caps) = re.captures(prose) {
+        let val = caps.get(1)?.as_str().trim().trim_matches('*').trim();
+        if !val.is_empty() && !val.to_lowercase().contains("{user}") {
+            return Some(val.to_string());
+        }
+    }
+    extract_plist_value(prose, labels)
+}
+
+fn extract_plist_value(prose: &str, labels: &[&str]) -> Option<String> {
+    let pattern = format!(
+        r"(?im)\{{char\}}\s*(?:{})\s*\(([^)\r\n]+)\)",
+        labels.join("|")
+    );
+    let re = Regex::new(&pattern).ok()?;
     let caps = re.captures(prose)?;
-    let val = caps.get(1)?.as_str().trim().trim_matches('*').trim();
-    if val.is_empty() || val.to_lowercase().contains("{{user}}") {
+    let val = caps.get(1)?.as_str().trim();
+    if val.is_empty() || val.to_lowercase().contains("{user}") {
         None
     } else {
         Some(val.to_string())
+    }
+}
+
+fn extract_prose_age(prose: &str) -> Option<u32> {
+    let re = Regex::new(r"(?i)\b(\d{1,3})[\s-]+years?[\s-]+old\b").ok()?;
+    for caps in re.captures_iter(prose) {
+        let raw = caps.get(1)?.as_str();
+        if let Ok(num) = raw.parse::<u32>()
+            && num > 0
+        {
+            return Some(num);
+        }
+    }
+    None
+}
+
+fn infer_gender_from_pronouns(prose: &str) -> Option<GenderValue> {
+    let she_re = Regex::new(r"(?i)\b(?:she|her|hers|herself)\b").ok()?;
+    let he_re = Regex::new(r"(?i)\b(?:he|him|his|himself)\b").ok()?;
+    let she_count = she_re.find_iter(prose).count();
+    let he_count = he_re.find_iter(prose).count();
+    if she_count >= 2 && she_count >= he_count.saturating_mul(2) {
+        Some(GenderValue::Female)
+    } else if he_count >= 2 && he_count >= she_count.saturating_mul(2) {
+        Some(GenderValue::Male)
+    } else {
+        None
     }
 }
 
@@ -227,11 +269,38 @@ fn parse_gender_str(raw: &str) -> Gender {
 }
 
 fn split_name(raw: &str) -> (Option<String>, Option<String>, String) {
-    let parts: Vec<&str> = raw.split_whitespace().collect();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, None, "Actor".into());
+    }
+    // Strip trailing marketplace headlines after separators like " — ", " - ", " | ", ": ".
+    let mut head = trimmed;
+    for sep in [" — ", " – ", " - ", " | ", ": "] {
+        if let Some((left, _)) = head.split_once(sep) {
+            head = left.trim();
+        }
+    }
+    let lower = head.to_lowercase();
+    let is_role_phrase = ["your ", "the ", "my ", "a ", "an "]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix));
+    if is_role_phrase {
+        let token = head
+            .split_once(' ')
+            .map(|(_, rest)| rest.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(head)
+            .to_string();
+        return (None, None, token);
+    }
+    let parts: Vec<&str> = head.split_whitespace().collect();
     match parts.as_slice() {
         [] => (None, None, "Actor".into()),
         [first] => (Some((*first).into()), None, (*first).into()),
-        [first, rest @ ..] => (Some((*first).into()), Some(rest.join(" ")), (*first).into()),
+        [first, rest @ ..] if rest.len() <= 2 => {
+            (Some((*first).into()), Some(rest.join(" ")), (*first).into())
+        }
+        _ => (None, None, head.into()),
     }
 }
 
@@ -452,6 +521,11 @@ pub fn import_tavern_json(
                 descriptor: Some(age_str),
             });
         }
+    } else if let Some(num) = extract_prose_age(&desc) {
+        attrs.age = Some(Age {
+            value: Some(num),
+            descriptor: None,
+        });
     }
     if let Some(species_str) = extract_labeled_value(&desc, &["Species", "Race"]) {
         attrs.species = Some(Species {
@@ -475,7 +549,15 @@ pub fn import_tavern_json(
         .collect();
     let routed = route_legacy_tags(&raw_tags, &attrs);
     warnings.extend(routed.warnings);
-    let attrs = routed.attributes;
+    let mut attrs = routed.attributes;
+    if attrs.gender.is_none()
+        && let Some(inferred) = infer_gender_from_pronouns(&desc)
+    {
+        attrs.gender = Some(Gender {
+            value: inferred,
+            custom: None,
+        });
+    }
 
     let pronouns = attrs.gender.as_ref().map(|g| match g.value {
         GenderValue::Female => Pronouns::she_her(),

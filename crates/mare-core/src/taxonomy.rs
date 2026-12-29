@@ -104,10 +104,14 @@ fn route_genre(slug: &str) -> bool {
 fn route_maturity(slug: &str) -> Option<Maturity> {
     match slug {
         "sfw" => Some(Maturity::Everyone),
-        "mature" | "sexy" | "spicy" => Some(Maturity::Mature),
+        "mature" | "sexy" | "spicy" | "sfw-nsfw" => Some(Maturity::Mature),
         "nsfw" | "explicit" | "smut" | "erotica" => Some(Maturity::Explicit),
         _ => None,
     }
+}
+
+fn route_franchise(slug: &str) -> bool {
+    matches!(slug, "elder-scrolls")
 }
 
 fn route_warning(slug: &str) -> Option<&'static str> {
@@ -148,7 +152,19 @@ fn route_gender(slug: &str) -> Option<GenderValue> {
 fn is_meta_noise(slug: &str) -> bool {
     matches!(
         slug,
-        "roleplay" | "rp" | "scenario" | "malepov" | "femalepov" | "anypov" | "pov"
+        "roleplay"
+            | "rp"
+            | "scenario"
+            | "malepov"
+            | "male-pov"
+            | "femalepov"
+            | "female-pov"
+            | "fempov"
+            | "anypov"
+            | "any-pov"
+            | "pov"
+            | "multiple-greetings"
+            | "multiple-scenarios"
     )
 }
 
@@ -171,7 +187,12 @@ fn is_relationship(slug: &str) -> bool {
 fn raise_maturity(rating: &mut Option<ContentRating>, level: Maturity) {
     match rating {
         Some(existing) if existing.maturity >= level => {}
-        Some(existing) => existing.maturity = level,
+        Some(existing) => {
+            existing.maturity = level;
+            if level >= Maturity::Mature {
+                existing.min_age_years.get_or_insert(18);
+            }
+        }
         None => {
             *rating = Some(ContentRating {
                 maturity: level,
@@ -236,6 +257,10 @@ fn route_single_tag(
         if let Some(rating) = &mut routed.content_rating {
             push_unique(&mut rating.warnings, seen_warnings, warning.into());
         }
+        return;
+    }
+    if route_franchise(slug) {
+        routed.taxonomy.franchise.get_or_insert_with(|| slug.into());
         return;
     }
     if route_genre(slug) {
